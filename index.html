@@ -4,13 +4,13 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>3D സ്മാർട്ട് ലൈബ്രറി (Smart 3D Library)</title>
+  <title>C.H. Memorial Library — സി.എച്ച്. മെമ്മോറിയൽ ലൈബ്രറി</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link
-    href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Noto+Sans+Malayalam:wght@400;500;600;700&display=swap"
+    href="https://fonts.googleapis.com/css2?family=Amiri:wght@700&family=Manrope:wght@400;500;600;700;800&family=Noto+Sans+Arabic:wght@500;600;700;800&family=Noto+Sans+Malayalam:wght@400;500;600;700&family=Playfair+Display:wght@500;600;700&display=swap"
     rel="stylesheet">
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles.css?v=4.4">
 
   <script>
     // Client error logging to backend server
@@ -35,9 +35,9 @@
 
     // Detect if page was opened via local file protocol (file:///) instead of server
     if (window.location.protocol === 'file:') {
-      fetch('http://localhost:5051/api/books', { mode: 'no-cors' })
+      fetch('http://localhost:5055/api/books', { mode: 'no-cors' })
         .then(() => {
-          window.location.href = 'http://localhost:5051';
+          window.location.href = 'http://localhost:5055';
         })
         .catch(() => {
           const showFileProtoWarning = () => {
@@ -58,7 +58,7 @@
                   </div>
                   <div style="color: #cbd5e1; font-size: 0.83rem; line-height: 1.6;">
                     1. പ്രോജക്റ്റ് ഫോൾഡറിലെ <b>run_library.bat</b> ഫയലിൽ ഡബിൾ ക്ലിക്ക് ചെയ്യുക.<br>
-                    2. തുടർന്ന് ബ്രൗസറിൽ <a href="http://localhost:5051" style="color: #60a5fa; text-decoration: underline; font-weight: bold;">http://localhost:5051</a> തുറക്കുക.
+                    2. തുടർന്ന് ബ്രൗസറിൽ <a href="http://localhost:5055" style="color: #60a5fa; text-decoration: underline; font-weight: bold;">http://localhost:5055</a> തുറക്കുക.
                   </div>
                 </div>
               `;
@@ -93,82 +93,71 @@
         <div class="page"></div>
         <div class="page"></div>
       </div>
-      <h2>3D ലൈബ്രറി ലോഡ് ചെയ്യുന്നു...</h2>
-      <p id="loading-status">ബ്ലെൻഡർ മോഡലും ഷെൽഫുകളും ഒരുക്കുന്നു...</p>
+      <h2 data-i18n="loading_title">3D ലൈബ്രറി ലോഡ് ചെയ്യുന്നു...</h2>
+      <p id="loading-status" data-i18n="loading_status">ബ്ലെൻഡർ മോഡലും ഷെൽഫുകളും ഒരുക്കുന്നു...</p>
       <div class="progress-bar-bg">
         <div id="progress-bar" class="progress-bar"></div>
       </div>
     </div>
   </div>
 
-  <!-- Entrance Screen Clean UI Overlay (Matches user screenshot) -->
+  <!-- Entrance Editorial Left-Side Hero Overlay (Angled 3D Door + Plaque View) -->
   <div id="entrance-gate-overlay" class="entrance-gate-overlay">
-    <!-- Top-Left: Brand Pill Badge -->
-    <div class="entrance-top-left-brand">
-      <div class="entrance-brand-icon">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
-          <rect x="5" y="4" width="4" height="16" rx="1.5" />
-          <rect x="15" y="4" width="4" height="16" rx="1.5" />
-        </svg>
+    <div class="entrance-hero">
+      <div class="entrance-eyebrow">
+        <span class="entrance-eyebrow-line"></span>
+        <span id="entrance-hero-eyebrow" data-i18n="entrance_eyebrow">സി.എച്ച്. മുഹമ്മദ് കോയ</span>
       </div>
-      <span class="entrance-brand-text" id="entrance-brand-text">3D Smart Library</span>
-    </div>
-
-    <!-- Top-Right: Language Selector Pill (ML / EN) -->
-    <div class="entrance-top-right-lang" id="lang-switch-container">
-      <button class="lang-btn" id="lang-ml-btn" type="button">ML</button>
-      <button class="lang-btn active" id="lang-en-btn" type="button">EN</button>
-    </div>
-
-    <!-- Bottom-Center: Vibrant Purple Enter Button with Sparkle -->
-    <div class="entrance-bottom-center">
+      <h2 class="entrance-hero-title" id="entrance-hero-title">
+        <span data-i18n="entrance_hero_line1">സി.എച്ച്. മെമ്മോറിയൽ</span><br>
+        <span data-i18n="entrance_hero_line2">ലൈബ്രറി</span>
+      </h2>
+      <p class="entrance-hero-stats" id="entrance-hero-stats">60 പുസ്തകങ്ങൾ · 34 വിഭാഗങ്ങൾ</p>
       <button id="gate-enter-btn" class="entrance-enter-btn" type="button">
-        <div class="entrance-door-icon">
-          <i data-lucide="door-open" style="width: 17px; height: 17px;"></i>
-        </div>
-        <span id="entrance-enter-text">Enter Library</span>
-        <span class="entrance-sparkle">✨</span>
+        <span id="entrance-enter-text" data-i18n="entrance_enter">ലൈബ്രറിയിൽ പ്രവേശിക്കുക</span>
+        <span class="entrance-btn-arrow" aria-hidden="true">→</span>
       </button>
     </div>
+    <button id="plaque-back-hint" class="plaque-back-hint" type="button" data-i18n="plaque_back_hint" style="display: none;">
+      ← തിരികെ പ്രവേശന കവാടത്തിലേക്ക് (ഫലകത്തിലോ പുറത്തോ തൊടുക)
+    </button>
   </div>
 
-  <!-- Main Top Bar -->
+  <!-- Sleek Editorial Top Bar (Visible ONLY inside the library — zero search bar clutter) -->
   <header class="top-bar">
     <div class="brand">
-      <div class="brand-icon">
-        <i data-lucide="library"></i>
+      <div class="brand-icon" aria-hidden="true">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />
+          <path d="M8 7h8" />
+          <path d="M8 11h6" />
+        </svg>
       </div>
       <div class="brand-text">
-        <h1>3D സ്മാർട്ട് ലൈബ്രറി</h1>
-        <span class="subtext">Interactive 3D Library Management</span>
+        <h1 data-i18n="app_title">സി.എച്ച്. മെമ്മോറിയൽ</h1>
+        <span class="subtext" data-i18n="app_subtitle">ലൈബ്രറി</span>
       </div>
     </div>
 
-    <!-- Live Search Container -->
-    <div class="search-section">
-      <div class="search-input-wrapper">
-        <i data-lucide="search" class="search-icon"></i>
-        <input type="text" id="search-input" placeholder="ബുക്കിന്റെ പേര്, ഓതർ, ബാർകോഡ് നമ്പർ ടൈപ്പ് ചെയ്യുക..."
-          autocomplete="off" />
-        <button id="clear-search-btn" class="clear-btn" title="ക്ലിയർ ചെയ്യുക" style="display: none;">
-          <i data-lucide="x"></i>
-        </button>
+    <div class="top-bar-right">
+      <!-- Compact EN / ML Switcher Pill -->
+      <div class="header-lang-pill" id="lang-switch-container" role="group" aria-label="Language switch">
+        <button class="lang-btn" id="lang-en-btn" type="button">EN</button>
+        <span class="lang-sep">/</span>
+        <button class="lang-btn active" id="lang-ml-btn" type="button">ML</button>
       </div>
 
-      <!-- Live Search Results Dropdown -->
-      <div id="search-dropdown" class="search-dropdown" style="display: none;">
-        <div class="dropdown-header">
-          <span id="results-count">0 ബുക്കുകൾ കണ്ടെത്തി</span>
-          <span class="hint">ക്ലിക്ക് ചെയ്താൽ ക്യാമറ ആ ബുക്കിലേക്ക് പറക്കും</span>
-        </div>
-        <div id="search-results-list" class="results-list"></div>
-      </div>
+      <!-- Quick Return Outside to C.H. Memorial Entrance -->
+      <button id="header-exit-btn" class="header-exit-btn" type="button" data-i18n-title="header_exit_title" title="പുറത്തേക്ക് (Entrance)">
+        <i data-lucide="log-out"></i>
+        <span data-i18n="header_exit_btn">പുറത്തേക്ക്</span>
+      </button>
+
+      <!-- 3-Line Hamburger Menu Button (☰) -->
+      <button id="menu-toggle-btn" class="menu-toggle-btn" data-i18n-title="menu_title" title="മെനു & സെറ്റിംഗ്സ്" aria-label="Menu">
+        <i data-lucide="menu"></i>
+      </button>
     </div>
-
-    <!-- 3-Line Hamburger Menu Button (☰) -->
-    <button id="menu-toggle-btn" class="menu-toggle-btn" title="മെനു & സെറ്റിംഗ്സ്" aria-label="Menu">
-      <i data-lucide="menu"></i>
-    </button>
   </header>
 
   <!-- 3-Line Hamburger Slide-Out Drawer & Backdrop -->
@@ -180,27 +169,44 @@
           <i data-lucide="menu"></i>
         </div>
         <div>
-          <h2>മെനു & സെറ്റിംഗ്സ്</h2>
-          <span class="subtext">3D ലൈബ്രറി നിയന്ത്രണങ്ങൾ</span>
+          <h2 data-i18n="drawer_title">മെനു & സെറ്റിംഗ്സ്</h2>
+          <span class="subtext" data-i18n="drawer_subtitle">3D ലൈബ്രറി നിയന്ത്രണങ്ങൾ</span>
         </div>
       </div>
-      <button id="close-drawer-btn" class="drawer-close-btn" title="അടയ്ക്കുക">
+      <button id="close-drawer-btn" class="drawer-close-btn" data-i18n-title="close" title="അടയ്ക്കുക">
         <i data-lucide="x"></i>
       </button>
     </div>
 
     <div class="drawer-body">
+      <!-- Section: Language Selector -->
+      <div class="drawer-section">
+        <h4 class="drawer-section-title">
+          <i data-lucide="globe"></i>
+          <span data-i18n="lang_section_title">ഭാഷ തിരഞ്ഞെടുക്കുക (Language)</span>
+        </h4>
+        <div class="drawer-lang-box">
+          <select id="drawer-lang-select" class="drawer-lang-select">
+            <option value="ml">മലയാളം (Malayalam)</option>
+            <option value="en">English</option>
+            <option value="ar">العربية (Arabic)</option>
+            <option value="hi">हिन्दी (Hindi)</option>
+            <option value="ta">தமிழ் (Tamil)</option>
+          </select>
+        </div>
+      </div>
+
       <!-- Section: Navigation & Camera -->
       <div class="drawer-section">
         <h4 class="drawer-section-title">
           <i data-lucide="compass"></i>
-          <span>നാവിഗേഷൻ & ക്യാമറ</span>
+          <span data-i18n="nav_section_title">നാവിഗേഷൻ & ക്യാമറ</span>
         </h4>
         <div class="drawer-menu-list">
           <button id="drawer-door-btn" class="drawer-item-btn">
             <div class="item-left">
               <i data-lucide="door-open"></i>
-              <span>വാതിൽ തുറക്കുക / അടയ്ക്കുക</span>
+              <span data-i18n="door_toggle">വാതിൽ തുറക്കുക / അടയ്ക്കുക</span>
             </div>
             <span class="item-tag" id="drawer-door-status">തുറക്കുക</span>
           </button>
@@ -208,7 +214,7 @@
           <button id="drawer-camera-mode-btn" class="drawer-item-btn">
             <div class="item-left">
               <i data-lucide="footprints"></i>
-              <span>ക്യാമറ പാത്ത് മോഡ്</span>
+              <span data-i18n="cam_path_mode">ക്യാമറ പാത്ത് മോഡ്</span>
             </div>
             <span class="item-tag active" id="drawer-camera-mode-status">സിസ്റ്റമാറ്റിക്</span>
           </button>
@@ -216,7 +222,7 @@
           <button id="drawer-overview-btn" class="drawer-item-btn">
             <div class="item-left">
               <i data-lucide="eye"></i>
-              <span>മുകളിൽ നിന്നുള്ള വ്യൂ (Overview)</span>
+              <span data-i18n="overview_btn">മുകളിൽ നിന്നുള്ള വ്യൂ (Overview)</span>
             </div>
             <span class="item-shortcut">Top-Down</span>
           </button>
@@ -227,36 +233,51 @@
       <div class="drawer-section">
         <h4 class="drawer-section-title">
           <i data-lucide="database"></i>
-          <span>ലൈബ്രറി മാനേജ്‌മെന്റ്</span>
+          <span data-i18n="mgmt_section_title">ലൈബ്രറി മാനേജ്‌മെന്റ്</span>
         </h4>
         <div class="drawer-menu-list">
-          <button id="drawer-terminal-btn" class="drawer-item-btn highlight-item">
+          <button id="drawer-miniature-btn" class="drawer-item-btn highlight-item">
+            <div class="item-left">
+              <i data-lucide="map"></i>
+              <span data-i18n="miniature_btn">മിനിയേച്ചർ ലൈബ്രറി & ഷെൽഫ് ബാഗ്</span>
+            </div>
+            <span class="item-badge-sparkle" id="drawer-bag-count">0 ബാഗിൽ</span>
+          </button>
+
+          <button id="drawer-terminal-btn" class="drawer-item-btn">
             <div class="item-left">
               <i data-lucide="terminal"></i>
-              <span>ഡാറ്റാ ടെർമിനൽ (SQL / Data)</span>
+              <span data-i18n="terminal_btn">ഡാറ്റാ ടെർമിനൽ (SQL / Data)</span>
             </div>
-            <span class="item-badge-sparkle">New ✨</span>
           </button>
 
           <button id="drawer-add-book-btn" class="drawer-item-btn">
             <div class="item-left">
               <i data-lucide="plus-circle"></i>
-              <span>പുതിയ ബുക്ക് ചേർക്കുക</span>
+              <span data-i18n="add_book_btn">പുതിയ ബുക്ക് ചേർക്കുക</span>
             </div>
           </button>
 
           <button id="drawer-shelves-btn" class="drawer-item-btn">
             <div class="item-left">
               <i data-lucide="layers"></i>
-              <span>ഷെൽഫുകളും കാറ്റഗറികളും</span>
+              <span data-i18n="shelves_cat_btn">ഷെൽഫുകളും കാറ്റഗറികളും</span>
             </div>
           </button>
 
           <button id="drawer-room-btn" class="drawer-item-btn">
             <div class="item-left">
               <i data-lucide="maximize-2"></i>
-              <span>റൂം അളവുകൾ (നീളം, വീതി, ഉയരം)</span>
+              <span data-i18n="room_dims_btn">റൂം അളവുകൾ (നീളം, വീതി, ഉയരം)</span>
             </div>
+          </button>
+
+          <button id="drawer-appearance-btn" class="drawer-item-btn highlight-item">
+            <div class="item-left">
+              <i data-lucide="palette"></i>
+              <span data-i18n="appearance_btn">കളർ ഗ്രേഡിംഗ് & ടെക്സ്ചർ (Shelf / Floor / Ceiling)</span>
+            </div>
+            <span class="item-tag" data-i18n="studio_tag">സ്റ്റുഡിയോ</span>
           </button>
         </div>
       </div>
@@ -265,7 +286,7 @@
       <div class="drawer-section">
         <h4 class="drawer-section-title">
           <i data-lucide="bookmark"></i>
-          <span>കാറ്റഗറികളിലേക്ക് പോകുക</span>
+          <span data-i18n="jump_cat_title">കാറ്റഗറികളിലേക്ക് പോകുക</span>
         </h4>
         <div id="drawer-categories-list" class="drawer-categories-grid">
           <!-- Populated by JS -->
@@ -283,49 +304,68 @@
     </div>
   </div>
 
-  <!-- Focused Book Floating Card (appears when camera arrives and book floats) -->
+  <!-- Focused Book Floating Card (Redesigned Glassmorphic Edition) -->
   <div id="book-inspect-card" class="book-inspect-card" style="display: none;">
+    <div class="inspect-accent-glow" id="inspect-accent-glow"></div>
     <div class="inspect-header">
-      <span class="category-tag" id="inspect-category">നോവലുകൾ</span>
-      <button id="close-inspect-btn" class="close-card-btn" title="തിരികെ ഷെൽഫിൽ വെക്കുക">
+      <div class="inspect-header-pills">
+        <span class="category-tag" id="inspect-category">നോവലുകൾ</span>
+        <span class="status-pill" id="inspect-status-pill" data-i18n="status_on_shelf">ഷെൽഫിൽ</span>
+      </div>
+      <button id="close-inspect-btn" class="close-card-btn" data-i18n-title="close" title="അടയ്ക്കുക">
         <i data-lucide="x"></i>
       </button>
     </div>
 
-    <div class="inspect-body">
-      <div class="book-cover-badge" id="inspect-cover-badge">
-        <i data-lucide="book-open"></i>
+    <div class="inspect-hero">
+      <div class="book-cover-mockup" id="inspect-cover-badge">
+        <div class="mockup-spine-shine"></div>
+        <div class="mockup-gold-frame">
+          <div class="mockup-crest"><i data-lucide="book-open"></i></div>
+          <div class="mockup-mini-title" id="inspect-cover-title">BOOK</div>
+        </div>
       </div>
-      <div class="inspect-details">
+      <div class="inspect-title-block">
         <h2 id="inspect-title">ബുക്കിന്റെ പേര്</h2>
-        <div class="author-row">
-          <i data-lucide="user"></i>
-          <span id="inspect-author">എഴുത്തുകാരൻ</span>
+        <div class="inspect-chips-row">
+          <span class="meta-chip">
+            <i data-lucide="user"></i>
+            <span id="inspect-author">എഴുത്തുകാരൻ</span>
+          </span>
+          <span class="meta-chip mono-chip">
+            <i data-lucide="barcode"></i>
+            <span id="inspect-barcode">9788172081234</span>
+          </span>
+          <span class="meta-chip year-chip" id="inspect-year-wrap" style="display:none;">
+            <i data-lucide="calendar"></i>
+            <span id="inspect-year">2024</span>
+          </span>
         </div>
-        <div class="barcode-row">
-          <i data-lucide="barcode"></i>
-          <span class="barcode-num" id="inspect-barcode">9788172081234</span>
-        </div>
-        <p class="inspect-desc" id="inspect-desc">വിവരണം...</p>
-        <div class="location-badge">
-          <i data-lucide="map-pin"></i>
-          <span id="inspect-location">Row 1 • Shelf 2 • Rack 3</span>
-        </div>
+      </div>
+    </div>
+
+    <p class="inspect-desc" id="inspect-desc">വിവരണം...</p>
+
+    <div class="location-badge" id="inspect-location-box">
+      <div class="location-icon-wrap"><i data-lucide="map-pin"></i></div>
+      <div class="location-text-wrap">
+        <span class="location-label" data-i18n="book_location_label">കൃത്യമായ സ്ഥാനം</span>
+        <span class="location-val" id="inspect-location">Row 1 • Shelf 2 • Rack 3</span>
       </div>
     </div>
 
     <div class="inspect-actions">
       <button id="put-back-btn" class="inspect-btn secondary">
         <i data-lucide="arrow-down-to-dot"></i>
-        <span>തിരികെ വെക്കുക</span>
+        <span data-i18n="put_back">തിരികെ വെക്കുക</span>
       </button>
-      <button id="move-book-btn" class="inspect-btn secondary" title="ഷെൽഫിലെ സ്ഥാനം മാറ്റുക">
+      <button id="move-book-btn" class="inspect-btn secondary">
         <i data-lucide="move"></i>
-        <span>സ്ഥാനം മാറ്റുക</span>
+        <span data-i18n="move_book">സ്ഥാനം മാറ്റുക</span>
       </button>
       <button id="issue-btn" class="inspect-btn primary">
         <i data-lucide="bookmark-check"></i>
-        <span>ഇഷ്യൂ ചെയ്യുക</span>
+        <span data-i18n="issue_book">ഇഷ്യൂ ചെയ്യുക</span>
       </button>
     </div>
   </div>
@@ -339,8 +379,8 @@
             <i data-lucide="plus-circle"></i>
           </div>
           <div>
-            <h2>ഷെൽഫിലേക്ക് പുതിയ ബുക്ക് ചേർക്കുക</h2>
-            <p>വിവരങ്ങൾ നൽകിയാൽ 3D ഷെൽഫിൽ തനിയെ ബുക്ക് രൂപപ്പെടും</p>
+            <h2 data-i18n="admin_add_title">ഷെൽഫിലേക്ക് പുതിയ ബുക്ക് ചേർക്കുക</h2>
+            <p data-i18n="admin_add_subtitle">വിവരങ്ങൾ നൽകിയാൽ 3D ഷെൽഫിൽ തനിയെ ബുക്ക് രൂപപ്പെടും</p>
           </div>
         </div>
         <button id="close-modal-btn" class="close-btn">
@@ -351,15 +391,15 @@
       <div class="modal-tabs">
         <button class="tab-btn active" data-tab="form">
           <i data-lucide="file-plus"></i>
-          <span>പുതിയ ബുക്ക്</span>
+          <span data-i18n="tab_new_book">പുതിയ ബുക്ക്</span>
         </button>
         <button class="tab-btn" data-tab="manage">
           <i data-lucide="book-copy"></i>
-          <span>ലൈബ്രറി ബുക്കുകൾ (<span id="total-books-count">0</span>)</span>
+          <span><span data-i18n="tab_manage_books">ലൈബ്രറി ബുക്കുകൾ</span> (<span id="total-books-count">0</span>)</span>
         </button>
         <button class="tab-btn" data-tab="shelves">
           <i data-lucide="layers"></i>
-          <span>ഷെൽഫുകളും കാറ്റഗറികളും</span>
+          <span data-i18n="tab_shelves">ഷെൽഫുകളും കാറ്റഗറികളും</span>
         </button>
       </div>
 
@@ -367,22 +407,22 @@
       <form id="add-book-form" class="modal-form tab-content active">
         <div class="form-row two-col">
           <div class="form-group">
-            <label for="book-title">ബുക്കിന്റെ പേര് (Book Title) *</label>
-            <input type="text" id="book-title" required placeholder="ഉദാ: ആടുജീവിതം">
+            <label for="book-title" data-i18n="form_book_title">ബുക്കിന്റെ പേര് (Book Title) *</label>
+            <input type="text" id="book-title" required data-i18n-placeholder="ph_book_title" placeholder="ഉദാ: ആടുജീവിതം">
           </div>
           <div class="form-group">
-            <label for="book-author">എഴുതിയ ആളുടെ പേര് (Author) *</label>
-            <input type="text" id="book-author" required placeholder="ഉദാ: ബെന്യാമിൻ">
+            <label for="book-author" data-i18n="form_book_author">എഴുതിയ ആളുടെ പേര് (Author) *</label>
+            <input type="text" id="book-author" required data-i18n-placeholder="ph_book_author" placeholder="ഉദാ: ബെന്യാമിൻ">
           </div>
         </div>
 
         <div class="form-row two-col">
           <div class="form-group">
-            <label for="book-barcode">ബാർകോഡ് നമ്പർ (Barcode) *</label>
-            <input type="text" id="book-barcode" required placeholder="ഉദാ: 9788172081299">
+            <label for="book-barcode" data-i18n="form_book_barcode">ബാർകോഡ് നമ്പർ (Barcode) *</label>
+            <input type="text" id="book-barcode" required placeholder="9788172081299">
           </div>
           <div class="form-group">
-            <label for="book-category">കാറ്റഗറി (Category / Shelf Section) *</label>
+            <label for="book-category" data-i18n="form_book_category">കാറ്റഗറി (Category / Shelf Section) *</label>
             <select id="book-category" required>
               <!-- Populated by JS -->
             </select>
@@ -391,55 +431,55 @@
 
         <div class="form-row two-col">
           <div class="form-group">
-            <label for="book-color">ബുക്കിന്റെ നിറം (Spine Color)</label>
+            <label for="book-color" data-i18n="form_book_color">ബുക്കിന്റെ നിറം (Spine Color)</label>
             <div class="color-picker-row">
               <input type="color" id="book-color" value="#1e3a8a">
               <span class="color-hex" id="color-hex">#1e3a8a</span>
             </div>
           </div>
           <div class="form-group">
-            <label for="book-year">പ്രസിദ്ധീകരിച്ച വർഷം (Year)</label>
-            <input type="text" id="book-year" placeholder="ഉദാ: 2024">
+            <label for="book-year" data-i18n="form_book_year">പ്രസിദ്ധീകരിച്ച വർഷം (Year)</label>
+            <input type="text" id="book-year" placeholder="2024">
           </div>
         </div>
 
         <div class="custom-placement-section">
           <div class="custom-placement-header">
             <i data-lucide="sliders"></i>
-            <span>ഷെൽഫിലെ സ്ഥാനം കസ്റ്റമൈസ് ചെയ്യുക (Customize Shelf Placement)</span>
+            <span data-i18n="form_custom_place">ഷെൽഫിലെ സ്ഥാനം കസ്റ്റമൈസ് ചെയ്യുക (Customize Shelf Placement)</span>
           </div>
           <div class="form-row four-col" style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px;">
             <div class="form-group">
-              <label for="book-face">ഷെൽഫ് വശം (Face)</label>
+              <label for="book-face" data-i18n="lbl_face">ഷെൽഫ് വശം (Face)</label>
               <select id="book-face">
-                <option value="auto">Auto (മുൻപ് / പിൻപ്)</option>
-                <option value="front">മുൻവശം (Front Face)</option>
-                <option value="back">പിൻവശം (Back Face)</option>
+                <option value="auto" data-i18n="opt_auto">Auto</option>
+                <option value="front" data-i18n="opt_front">മുൻവശം (Front)</option>
+                <option value="back" data-i18n="opt_back">പിൻവശം (Back)</option>
               </select>
             </div>
             <div class="form-group">
-              <label for="book-rack">റാക്ക് ലെവൽ (Rack)</label>
+              <label for="book-rack" data-i18n="lbl_rack">റാക്ക് ലെവൽ (Rack)</label>
               <select id="book-rack">
-                <option value="auto">Auto (റാക്ക് 3 ആദ്യം)</option>
-                <option value="3">റാക്ക് 3 (Middle 3)</option>
-                <option value="2">റാക്ക് 2 (Lower 2)</option>
-                <option value="1">റാക്ക് 1 (Bottom 1)</option>
-                <option value="4">റാക്ക് 4 (Upper 4)</option>
-                <option value="5">റാക്ക് 5 (Top 5)</option>
+                <option value="auto" data-i18n="opt_auto">Auto</option>
+                <option value="3" data-i18n="opt_rack3">റാക്ക് 3 (Middle)</option>
+                <option value="2" data-i18n="opt_rack2">റാക്ക് 2 (Lower)</option>
+                <option value="1" data-i18n="opt_rack1">റാക്ക് 1 (Bottom)</option>
+                <option value="4" data-i18n="opt_rack4">റാക്ക് 4 (Upper)</option>
+                <option value="5" data-i18n="opt_rack5">റാക്ക് 5 (Top)</option>
               </select>
             </div>
             <div class="form-group">
-              <label for="book-bay">അറ / ബേ (Bay)</label>
+              <label for="book-bay" data-i18n="lbl_bay">അറ / ബേ (Bay)</label>
               <select id="book-bay">
-                <option value="auto">Auto</option>
-                <option value="1">ഇടതുഭാഗം (Bay 1)</option>
-                <option value="2">വലതുഭാഗം (Bay 2)</option>
+                <option value="auto" data-i18n="opt_auto">Auto</option>
+                <option value="1" data-i18n="opt_bay1">ഇടതുഭാഗം (Bay 1)</option>
+                <option value="2" data-i18n="opt_bay2">വലതുഭാഗം (Bay 2)</option>
               </select>
             </div>
             <div class="form-group">
-              <label for="book-slot">സ്ലോട്ട് (Slot 1-15)</label>
+              <label for="book-slot" data-i18n="lbl_slot">സ്ലോട്ട് (Slot 1-15)</label>
               <select id="book-slot">
-                <option value="auto">Auto</option>
+                <option value="auto" data-i18n="opt_auto">Auto</option>
                 <option value="1">Slot 1</option>
                 <option value="2">Slot 2</option>
                 <option value="3">Slot 3</option>
@@ -461,15 +501,15 @@
         </div>
 
         <div class="form-group">
-          <label for="book-desc">ചെറിയ വിവരണം (Brief Description)</label>
-          <textarea id="book-desc" rows="2" placeholder="ബുക്കിന്റെ ഉള്ളടക്കത്തെക്കുറിച്ചുള്ള ലഘുവിവരണം..."></textarea>
+          <label for="book-desc" data-i18n="form_book_desc">ചെറിയ വിവരണം (Brief Description)</label>
+          <textarea id="book-desc" rows="2" data-i18n-placeholder="ph_book_desc" placeholder="ബുക്കിന്റെ ഉള്ളടക്കത്തെക്കുറിച്ചുള്ള ലഘുവിവരണം..."></textarea>
         </div>
 
         <div class="modal-footer">
-          <button type="button" id="cancel-add-btn" class="btn secondary">റദ്ദാക്കുക</button>
+          <button type="button" id="cancel-add-btn" class="btn secondary" data-i18n="cancel">റദ്ദാക്കുക</button>
           <button type="submit" class="btn primary">
             <i data-lucide="sparkles"></i>
-            <span>3D ഷെൽഫിൽ ബുക്ക് നിർമ്മിക്കുക</span>
+            <span data-i18n="btn_create_book">3D ഷെൽഫിൽ ബുക്ക് നിർമ്മിക്കുക</span>
           </button>
         </div>
       </form>
@@ -480,12 +520,12 @@
           <table class="manage-table">
             <thead>
               <tr>
-                <th>ബുക്ക്</th>
-                <th>ഓതർ</th>
-                <th>കാറ്റഗറി</th>
-                <th>ബാർകോഡ്</th>
-                <th>ലൊക്കേഷൻ</th>
-                <th>ആക്ഷൻ</th>
+                <th data-i18n="col_book">ബുക്ക്</th>
+                <th data-i18n="col_author">ഓതർ</th>
+                <th data-i18n="col_category">കാറ്റഗറി</th>
+                <th data-i18n="col_barcode">ബാർകോഡ്</th>
+                <th data-i18n="col_location">ലൊക്കേഷൻ</th>
+                <th data-i18n="col_action">ആക്ഷൻ</th>
               </tr>
             </thead>
             <tbody id="manage-books-tbody">
@@ -500,30 +540,30 @@
         <div class="shelves-tab-header">
           <div class="shelves-stats">
             <span class="stat-badge"><i data-lucide="layers"></i> <strong id="total-categories-count">8</strong>
-              കാറ്റഗറികൾ</span>
-            <span class="stat-badge"><i data-lucide="library"></i> <strong>40</strong> ഷെൽഫുകൾ (17 റോകൾ)</span>
+              <span data-i18n="lbl_categories">കാറ്റഗറികൾ</span></span>
+            <span class="stat-badge"><i data-lucide="library"></i> <strong>40</strong> <span data-i18n="lbl_shelves_total">ഷെൽഫുകൾ (17 റോകൾ)</span></span>
           </div>
           <button type="button" id="open-add-cat-btn" class="btn primary small-btn">
             <i data-lucide="folder-plus"></i>
-            <span>+ പുതിയ കാറ്റഗറി ഉണ്ടാക്കുക</span>
+            <span data-i18n="btn_new_cat">+ പുതിയ കാറ്റഗറി ഉണ്ടാക്കുക</span>
           </button>
         </div>
 
         <div class="shelves-filter-bar">
-          <button type="button" class="shelf-wing-btn active" data-wing="all">എല്ലാ ഷെൽഫുകളും (All)</button>
-          <button type="button" class="shelf-wing-btn" data-wing="left">ഇടതുഭാഗം (Left Wing)</button>
-          <button type="button" class="shelf-wing-btn" data-wing="right">വലതുഭാഗം (Right Wing)</button>
+          <button type="button" class="shelf-wing-btn active" data-wing="all" data-i18n="wing_all">എല്ലാ ഷെൽഫുകളും (All)</button>
+          <button type="button" class="shelf-wing-btn" data-wing="left" data-i18n="wing_left">ഇടതുഭാഗം (Left Wing)</button>
+          <button type="button" class="shelf-wing-btn" data-wing="right" data-i18n="wing_right">വലതുഭാഗം (Right Wing)</button>
         </div>
 
         <div class="manage-table-wrapper">
           <table class="manage-table shelves-table">
             <thead>
               <tr>
-                <th>ഷെൽഫ് റോ (Row)</th>
-                <th>നിലവിലെ കാറ്റഗറി</th>
-                <th>കാറ്റഗറി മാറ്റുക (Assign Category)</th>
-                <th>ബുക്കുകൾ</th>
-                <th>ആക്ഷൻ</th>
+                <th data-i18n="col_shelf_row">ഷെൽഫ് റോ (Row)</th>
+                <th data-i18n="col_cur_cat">നിലവിലെ കാറ്റഗറി</th>
+                <th data-i18n="col_assign_cat">കാറ്റഗറി മാറ്റുക</th>
+                <th data-i18n="col_books">ബുക്കുകൾ</th>
+                <th data-i18n="col_action">ആക്ഷൻ</th>
               </tr>
             </thead>
             <tbody id="shelves-tbody">
@@ -533,7 +573,7 @@
         </div>
 
         <div class="categories-list-section">
-          <h3>നിലവിലെ കാറ്റഗറികൾ (Current Categories)</h3>
+          <h3 data-i18n="current_cats_title">നിലവിലെ കാറ്റഗറികൾ (Current Categories)</h3>
           <div id="categories-summary-list" class="cat-summary-pills">
             <!-- Populated by JS -->
           </div>
@@ -551,8 +591,8 @@
             <i data-lucide="map-pin"></i>
           </div>
           <div>
-            <h2>ഷെൽഫിലെ സ്ഥാനം മാറ്റുക</h2>
-            <p id="edit-modal-book-title">ബുക്കിന്റെ പുതിയ റാക്കും സ്ലോട്ടും തിരഞ്ഞെടുക്കുക</p>
+            <h2 data-i18n="edit_loc_title">ഷെൽഫിലെ സ്ഥാനം മാറ്റുക</h2>
+            <p id="edit-modal-book-title" data-i18n="edit_loc_sub">ബുക്കിന്റെ പുതിയ റാക്കും സ്ലോട്ടും തിരഞ്ഞെടുക്കുക</p>
           </div>
         </div>
         <button id="close-edit-modal-btn" class="close-btn">
@@ -562,36 +602,42 @@
 
       <form id="edit-location-form" class="modal-form">
         <input type="hidden" id="edit-book-id">
+        <div class="form-group">
+          <label for="edit-book-shelf" data-i18n="lbl_target_shelf">ലക്ഷ്യ ഷെൽഫ് (Target Shelf) *</label>
+          <select id="edit-book-shelf" required>
+            <!-- Populated dynamically by openEditLocationModal -->
+          </select>
+        </div>
         <div class="form-row two-col">
           <div class="form-group">
-            <label for="edit-book-face">ഷെൽഫ് വശം (Face) *</label>
+            <label for="edit-book-face" data-i18n="lbl_face">ഷെൽഫ് വശം (Face) *</label>
             <select id="edit-book-face" required>
-              <option value="front">മുൻവശം (Front Face)</option>
-              <option value="back">പിൻവശം (Back Face)</option>
+              <option value="front" data-i18n="opt_front">മുൻവശം (Front)</option>
+              <option value="back" data-i18n="opt_back">പിൻവശം (Back)</option>
             </select>
           </div>
           <div class="form-group">
-            <label for="edit-book-rack">റാക്ക് ലെവൽ (Rack Level) *</label>
+            <label for="edit-book-rack" data-i18n="lbl_rack">റാക്ക് ലെവൽ (Rack Level) *</label>
             <select id="edit-book-rack" required>
-              <option value="3">റാക്ക് 3 - നടുവിലെ റാക്ക് (Middle 3) ★</option>
-              <option value="2">റാക്ക് 2 - താഴത്തെ നടുവിൽ (Lower 2)</option>
-              <option value="1">റാക്ക് 1 - ഏറ്റവും താഴെ (Bottom 1)</option>
-              <option value="4">റാക്ക് 4 - മുകളിലെ നടുവിൽ (Upper 4)</option>
-              <option value="5">റാക്ക് 5 - ഏറ്റവും മുകളിൽ (Top 5)</option>
+              <option value="3" data-i18n="opt_rack3">റാക്ക് 3 (Middle)</option>
+              <option value="2" data-i18n="opt_rack2">റാക്ക് 2 (Lower)</option>
+              <option value="1" data-i18n="opt_rack1">റാക്ക് 1 (Bottom)</option>
+              <option value="4" data-i18n="opt_rack4">റാക്ക് 4 (Upper)</option>
+              <option value="5" data-i18n="opt_rack5">റാക്ക് 5 (Top)</option>
             </select>
           </div>
         </div>
 
         <div class="form-row two-col">
           <div class="form-group">
-            <label for="edit-book-bay">അറ / ബേ (Bay Section) *</label>
+            <label for="edit-book-bay" data-i18n="lbl_bay">അറ / ബേ (Bay) *</label>
             <select id="edit-book-bay" required>
-              <option value="1">ഇടതുഭാഗം (Bay 1 - Left)</option>
-              <option value="2">വലതുഭാഗം (Bay 2 - Right)</option>
+              <option value="1" data-i18n="opt_bay1">ഇടതുഭാഗം (Bay 1)</option>
+              <option value="2" data-i18n="opt_bay2">വലതുഭാഗം (Bay 2)</option>
             </select>
           </div>
           <div class="form-group">
-            <label for="edit-book-slot">സ്ലോട്ട് നമ്പർ (Slot 1-15) *</label>
+            <label for="edit-book-slot" data-i18n="lbl_slot">സ്ലോട്ട് നമ്പർ (Slot 1-15) *</label>
             <select id="edit-book-slot" required>
               <option value="1">Slot 1</option>
               <option value="2">Slot 2</option>
@@ -613,10 +659,10 @@
         </div>
 
         <div class="modal-footer">
-          <button type="button" id="cancel-edit-btn" class="btn secondary">റദ്ദാക്കുക</button>
+          <button type="button" id="cancel-edit-btn" class="btn secondary" data-i18n="cancel">റദ്ദാക്കുക</button>
           <button type="submit" class="btn primary">
             <i data-lucide="check"></i>
-            <span>പുതിയ സ്ഥാനത്തേക്ക് മാറ്റുക</span>
+            <span data-i18n="btn_move_submit">പുതിയ സ്ഥാനത്തേക്ക് മാറ്റുക</span>
           </button>
         </div>
       </form>
@@ -632,8 +678,8 @@
             <i data-lucide="folder-plus"></i>
           </div>
           <div>
-            <h2>പുതിയ കാറ്റഗറി ഉണ്ടാക്കുക</h2>
-            <p>കാറ്റഗറി ഉണ്ടാക്കി ഷെൽഫുകളിലേക്ക് അസൈൻ ചെയ്യാം</p>
+            <h2 data-i18n="add_cat_title">പുതിയ കാറ്റഗറി ഉണ്ടാക്കുക</h2>
+            <p data-i18n="add_cat_sub">കാറ്റഗറി ഉണ്ടാക്കി ഷെൽഫുകളിലേക്ക് അസൈൻ ചെയ്യാം</p>
           </div>
         </div>
         <button id="close-add-cat-modal-btn" class="close-btn">
@@ -643,17 +689,17 @@
 
       <form id="add-category-form" class="modal-form">
         <div class="form-group">
-          <label for="cat-name">കാറ്റഗറിയുടെ പേര് (Category Name) *</label>
-          <input type="text" id="cat-name" required placeholder="ഉദാ: കുട്ടികളുടെ സാഹിത്യം (Kids Stories)">
+          <label for="cat-name" data-i18n="lbl_cat_name">കാറ്റഗറിയുടെ പേര് (Category Name) *</label>
+          <input type="text" id="cat-name" required data-i18n-placeholder="ph_cat_name" placeholder="ഉദാ: കുട്ടികളുടെ സാഹിത്യം (Kids Stories)">
         </div>
 
         <div class="form-row two-col">
           <div class="form-group">
-            <label for="cat-id">ഐഡി / കോഡ് (ID / Slug) *</label>
-            <input type="text" id="cat-id" required placeholder="ഉദാ: kids_stories">
+            <label for="cat-id" data-i18n="lbl_cat_id">ഐഡി / കോഡ് (ID / Slug) *</label>
+            <input type="text" id="cat-id" required placeholder="kids_stories">
           </div>
           <div class="form-group">
-            <label for="cat-color">കാറ്റഗറി നിറം (Color Theme)</label>
+            <label for="cat-color" data-i18n="lbl_cat_color">കാറ്റഗറി നിറം (Color)</label>
             <div class="color-picker-row">
               <input type="color" id="cat-color" value="#06b6d4">
               <span class="color-hex" id="cat-color-hex">#06b6d4</span>
@@ -663,14 +709,14 @@
 
         <div class="form-row two-col">
           <div class="form-group">
-            <label for="cat-side">ലൈബ്രറി വശം (Wing / Side) *</label>
+            <label for="cat-side" data-i18n="lbl_cat_side">ലൈബ്രറി വശം (Wing / Side) *</label>
             <select id="cat-side" required>
-              <option value="left">ഇടതുഭാഗം (Left Wing)</option>
-              <option value="right">വലതുഭാഗം (Right Wing)</option>
+              <option value="left" data-i18n="wing_left">ഇടതുഭാഗം (Left Wing)</option>
+              <option value="right" data-i18n="wing_right">വലതുഭാഗം (Right Wing)</option>
             </select>
           </div>
           <div class="form-group">
-            <label for="cat-assign-row">ഏത് ഷെൽഫ് റോ നൽകണം (Assign Row) *</label>
+            <label for="cat-assign-row" data-i18n="lbl_cat_row">ഏത് ഷെൽഫ് റോ (Assign Row) *</label>
             <select id="cat-assign-row" required>
               <!-- Populated dynamically based on chosen side -->
             </select>
@@ -678,10 +724,10 @@
         </div>
 
         <div class="modal-footer">
-          <button type="button" id="cancel-add-cat-btn" class="btn secondary">റദ്ദാക്കുക</button>
+          <button type="button" id="cancel-add-cat-btn" class="btn secondary" data-i18n="cancel">റദ്ദാക്കുക</button>
           <button type="submit" class="btn primary">
             <i data-lucide="check"></i>
-            <span>കാറ്റഗറി ഉണ്ടാക്കി ഷെൽഫിൽ ചേർക്കുക</span>
+            <span data-i18n="btn_create_cat">കാറ്റഗറി ഉണ്ടാക്കി ഷെൽഫിൽ ചേർക്കുക</span>
           </button>
         </div>
       </form>
@@ -711,8 +757,16 @@
 
       <!-- Direct Category Name Input (Type directly) -->
       <div class="form-group" style="margin-top: 10px;">
-        <label for="shelf-cat-custom-name" style="font-weight: 600; font-size: 0.82rem; color: #f1f5f9; display: block; margin-bottom: 4px;">കാറ്റഗറിയുടെ പേര് നേരിട്ട് ടൈപ്പ് ചെയ്യുക (Type Name):</label>
-        <input type="text" id="shelf-cat-custom-name" placeholder="ഉദാ: സാഹിത്യം / ശാസ്ത്രം..." style="width: 100%; background: rgba(15, 23, 42, 0.7); border: 1px solid rgba(255, 255, 255, 0.15); border-radius: 8px; padding: 7px 10px; color: #f8fafc; font-size: 0.88rem;" />
+        <label for="shelf-cat-custom-name" style="font-weight: 600; font-size: 0.82rem; color: #f1f5f9; display: block; margin-bottom: 4px;">സ്റ്റിക്കറിലെ കാറ്റഗറി എഴുതുക (Sticker Category):</label>
+        <input type="text" id="shelf-cat-custom-name" placeholder="ഉദാ: 800 - 899 ലിറ്ററേച്ചർ / സാഹിത്യം" style="width: 100%; background: rgba(15, 23, 42, 0.7); border: 1px solid rgba(255, 255, 255, 0.15); border-radius: 8px; padding: 7px 10px; color: #f8fafc; font-size: 0.88rem;" />
+        <div class="ddc-preset-chips" style="display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px;">
+          <button type="button" class="ddc-chip" data-text="800 - 899 ലിറ്ററേച്ചർ (Literature)">800 - 899 ലിറ്ററേച്ചർ</button>
+          <button type="button" class="ddc-chip" data-text="200 - 299 ഇസ്‌ലാമിക് & മതം (Religion)">200 - 299 മതം</button>
+          <button type="button" class="ddc-chip" data-text="500 - 599 ശാസ്ത്രം (Science)">500 - 599 ശാസ്ത്രം</button>
+          <button type="button" class="ddc-chip" data-text="600 - 699 സാങ്കേതികം (Technology)">600 - 699 സാങ്കേതികം</button>
+          <button type="button" class="ddc-chip" data-text="900 - 999 ചരിത്രം (History)">900 - 999 ചരിത്രം</button>
+          <button type="button" class="ddc-chip" data-text="000 - 099 കമ്പ്യൂട്ടർ (Computer)">000 - 099 കമ്പ്യൂട്ടർ</button>
+        </div>
       </div>
 
       <!-- Category Mode Toggle (Single vs Front/Back Separate) -->
@@ -753,6 +807,52 @@
       <div class="shelf-books-stats" style="margin-top: 10px;">
         <span>ഈ ഷെൽഫിലെ പുസ്തകങ്ങൾ: <strong id="shelf-books-count">0</strong></span>
       </div>
+
+      <!-- Interactive Shelf Move / Reposition Section -->
+      <div class="shelf-move-container" style="margin-top: 14px; padding: 12px; background: rgba(15, 23, 42, 0.75); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 10px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+          <label style="font-weight: 700; font-size: 0.84rem; color: #38bdf8; display: flex; align-items: center; gap: 6px;">
+            <i data-lucide="move" style="width: 15px; height: 15px;"></i>
+            <span>ഷെൽഫിന്റെ സ്ഥാനം മാറ്റുക (Move Shelf):</span>
+          </label>
+          <span id="shelf-current-coords" style="font-family: monospace; font-size: 0.75rem; color: #94a3b8;">X: 0.00 | Z: 0.00</span>
+        </div>
+
+        <!-- 4-Way Movement Controls -->
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 4px; margin: 10px 0;">
+          <button type="button" id="shelf-move-z-neg" class="btn secondary" style="padding: 5px 14px; font-size: 0.76rem;" title="പിന്നോട്ട് നീക്കുക (-Z)">
+            <i data-lucide="arrow-up"></i> <span>പിന്നോട്ട് (Back)</span>
+          </button>
+          <div style="display: flex; gap: 8px;">
+            <button type="button" id="shelf-move-x-neg" class="btn secondary" style="padding: 5px 14px; font-size: 0.76rem;" title="ഇടത്തോട്ട് നീക്കുക (-X)">
+              <i data-lucide="arrow-left"></i> <span>ഇടത്തോട്ട്</span>
+            </button>
+            <div style="display: flex; align-items: center; justify-content: center; width: 34px; height: 32px; background: rgba(56, 189, 248, 0.15); border-radius: 6px; color: #38bdf8; font-weight: bold; font-size: 0.72rem;">
+              3D
+            </div>
+            <button type="button" id="shelf-move-x-pos" class="btn secondary" style="padding: 5px 14px; font-size: 0.76rem;" title="വലത്തോട്ട് നീക്കുക (+X)">
+              <span>വലത്തോട്ട്</span> <i data-lucide="arrow-right"></i>
+            </button>
+          </div>
+          <button type="button" id="shelf-move-z-pos" class="btn secondary" style="padding: 5px 14px; font-size: 0.76rem;" title="മുന്നോട്ട് നീക്കുക (+Z)">
+            <i data-lucide="arrow-down"></i> <span>മുന്നോട്ട് (Front)</span>
+          </button>
+        </div>
+
+        <!-- Step distance selector & Reset -->
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 8px; font-size: 0.75rem;">
+          <div style="display: flex; align-items: center; gap: 4px; color: #94a3b8;">
+            <span>സ്റ്റെപ്പ്:</span>
+            <button type="button" class="shelf-step-btn active" data-step="0.10" style="padding: 2px 6px; border-radius: 4px; background: #38bdf8; color: #0f172a; border: none; font-weight: bold; cursor: pointer;">10cm</button>
+            <button type="button" class="shelf-step-btn" data-step="0.25" style="padding: 2px 6px; border-radius: 4px; background: rgba(255,255,255,0.1); color: #cbd5e1; border: none; cursor: pointer;">25cm</button>
+            <button type="button" class="shelf-step-btn" data-step="0.50" style="padding: 2px 6px; border-radius: 4px; background: rgba(255,255,255,0.1); color: #cbd5e1; border: none; cursor: pointer;">50cm</button>
+          </div>
+          <button type="button" id="shelf-reset-pos-btn" class="btn secondary" style="padding: 3px 8px; font-size: 0.72rem; color: #fca5a5; border-color: rgba(239, 68, 68, 0.3);">
+            <i data-lucide="rotate-ccw" style="width: 12px; height: 12px;"></i>
+            <span>റീസെറ്റ് സ്ഥാനം</span>
+          </button>
+        </div>
+      </div>
     </div>
 
     <div class="shelf-card-actions">
@@ -776,8 +876,8 @@
             <i data-lucide="maximize-2"></i>
           </div>
           <div>
-            <h2>റൂം അളവുകൾ (നീളം, വീതി, ഉയരം)</h2>
-            <p>ചുമരുകളുടെ ഉയരവും, റൂമിന്റെ നീളവും വീതിയും മാറ്റുക</p>
+            <h2 data-i18n="room_modal_title">റൂം അളവുകൾ (നീളം, വീതി, ഉയരം)</h2>
+            <p data-i18n="room_modal_subtitle">ചുമരുകളുടെ ഉയരവും, റൂമിന്റെ നീളവും വീതിയും മാറ്റുക</p>
           </div>
         </div>
         <button id="close-room-modal-btn" class="close-btn">
@@ -789,54 +889,58 @@
         <!-- Slider 1: Width (X-axis wall distance) -->
         <div class="form-group" style="margin-bottom: 16px;">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-            <label style="font-weight: 600; color: #f1f5f9; font-size: 0.88rem;">റൂം വീതി / ഇടത്-വലത് അകലം (Width):</label>
+            <label data-i18n="room_width_label" style="font-weight: 600; color: #f1f5f9; font-size: 0.88rem;">റൂം വീതി / ഇടത്-വലത് അകലം (Width):</label>
             <span id="wall-distance-value" style="font-weight: 800; color: #38bdf8; font-size: 0.95rem; font-family: monospace;">0.80 m</span>
           </div>
           <input type="range" id="wall-distance-slider" min="0.09" max="4.00" step="0.05" value="0.80" style="width: 100%; cursor: pointer; accent-color: #38bdf8;" />
           <div style="display: flex; justify-content: space-between; font-size: 0.72rem; color: #94a3b8; margin-top: 4px;">
-            <span>0.09 m (മിനിമം)</span>
-            <span>0.80 m (യഥാർത്ഥം ★)</span>
-            <span>4.00 m (വിശാലം)</span>
+            <span>0.09 m</span>
+            <span>0.80 m ★</span>
+            <span>4.00 m</span>
           </div>
         </div>
 
         <!-- Slider 2: Length (Z-axis room depth) -->
         <div class="form-group" style="margin-bottom: 16px;">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-            <label style="font-weight: 600; color: #f1f5f9; font-size: 0.88rem;">റൂം നീളം / ബാക്ക് വാൾ അകലം (Length):</label>
+            <label data-i18n="room_length_label" style="font-weight: 600; color: #f1f5f9; font-size: 0.88rem;">റൂം നീളം / ബാക്ക് വാൾ അകലം (Length):</label>
             <span id="wall-length-value" style="font-weight: 800; color: #a78bfa; font-size: 0.95rem; font-family: monospace;">0.00 m</span>
           </div>
           <input type="range" id="wall-length-slider" min="0.00" max="4.00" step="0.05" value="0.00" style="width: 100%; cursor: pointer; accent-color: #a78bfa;" />
           <div style="display: flex; justify-content: space-between; font-size: 0.72rem; color: #94a3b8; margin-top: 4px;">
-            <span>സാധാരണ നീളം (0 m)</span>
-            <span>+2.00 മീറ്റർ</span>
-            <span>+4.00 മീറ്റർ</span>
+            <span>0 m</span>
+            <span>+2.00 m</span>
+            <span>+4.00 m</span>
           </div>
         </div>
 
         <!-- Slider 3: Height (Y-axis wall & ceiling height) -->
         <div class="form-group" style="margin-bottom: 16px;">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-            <label style="font-weight: 600; color: #f1f5f9; font-size: 0.88rem;">ചുമരുകളുടെയും സീലിംഗിന്റെയും ഉയരം (Height):</label>
+            <label data-i18n="room_height_label" style="font-weight: 600; color: #f1f5f9; font-size: 0.88rem;">ചുമരുകളുടെയും സീലിംഗിന്റെയും ഉയരം (Height):</label>
             <span id="wall-height-value" style="font-weight: 800; color: #34d399; font-size: 0.95rem; font-family: monospace;">2.68 m</span>
           </div>
           <input type="range" id="wall-height-slider" min="2.40" max="5.00" step="0.05" value="2.68" style="width: 100%; cursor: pointer; accent-color: #34d399;" />
           <div style="display: flex; justify-content: space-between; font-size: 0.72rem; color: #94a3b8; margin-top: 4px;">
-            <span>2.40 m (ലോ)</span>
-            <span>2.68 m (സ്റ്റാൻഡേർഡ് ★)</span>
-            <span>5.00 m (ഹൈ സീലിംഗ്)</span>
+            <span>2.40 m</span>
+            <span>2.68 m ★</span>
+            <span>5.00 m</span>
           </div>
         </div>
 
-        <div style="padding: 10px; background: rgba(15, 23, 42, 0.6); border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.08); font-size: 0.78rem; color: #94a3b8; line-height: 1.5;">
+        <div data-i18n="room_slider_tip" style="padding: 10px; background: rgba(15, 23, 42, 0.6); border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.08); font-size: 0.78rem; color: #94a3b8; line-height: 1.5;">
           💡 സ്ലൈഡറുകൾ മാറ്റുമ്പോൾ റൂമിന്റെ നീളവും വീതിയും ഉയരവും തത്സമയം 3D-യിൽ വികസിക്കുന്നത് കാണാം.
         </div>
       </div>
 
-      <div class="modal-footer">
-        <button type="button" id="done-room-modal-btn" class="btn primary" style="width: 100%;">
+      <div class="modal-footer" style="display: flex; gap: 10px;">
+        <button type="button" id="reset-room-modal-btn" class="btn secondary" style="flex: 1; border-color: rgba(239, 68, 68, 0.4); color: #fca5a5;">
+          <i data-lucide="rotate-ccw"></i>
+          <span data-i18n="reset">റീസെറ്റ് ചെയ്യുക (Reset)</span>
+        </button>
+        <button type="button" id="done-room-modal-btn" class="btn primary" style="flex: 2;">
           <i data-lucide="check"></i>
-          <span>സേവ് ചെയ്യുക (Done)</span>
+          <span data-i18n="save">സേവ് ചെയ്യുക (Done)</span>
         </button>
       </div>
     </div>
@@ -851,8 +955,8 @@
             <i data-lucide="terminal"></i>
           </div>
           <div>
-            <h2>ഡാറ്റാ ടെർമിനൽ (SQL & സ്ട്രക്ചേർഡ് ഡാറ്റ)</h2>
-            <p>SQL INSERT ക്വറികളോ, JSON അല്ലെങ്കിൽ CSV ലിസ്റ്റോ പേസ്റ്റ് ചെയ്യുക. സിസ്റ്റം ഓട്ടോമാറ്റിക്കായി പാർസ് ചെയ്ത് ഷെൽഫിൽ ബുക്കുകൾ പ്ലേസ് ചെയ്യും.</p>
+            <h2 data-i18n="term_title">ഡാറ്റാ ടെർമിനൽ (SQL & സ്ട്രക്ചേർഡ് ഡാറ്റ)</h2>
+            <p data-i18n="term_sub">SQL INSERT ക്വറികളോ, JSON അല്ലെങ്കിൽ CSV ലിസ്റ്റോ പേസ്റ്റ് ചെയ്യുക. സിസ്റ്റം ഓട്ടോമാറ്റിക്കായി പാർസ് ചെയ്ത് ഷെൽഫിൽ ബുക്കുകൾ പ്ലേസ് ചെയ്യും.</p>
           </div>
         </div>
         <button id="close-terminal-modal-btn" class="close-btn">
@@ -862,50 +966,46 @@
 
       <div class="modal-body" style="padding: 20px;">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-          <span style="font-size: 0.8rem; color: #94a3b8;">സാമ്പിൾ ടെംപ്ലേറ്റുകൾ:</span>
+          <span style="font-size: 0.8rem; color: #94a3b8;" data-i18n="term_samples">സാമ്പിൾ ടെംപ്ലേറ്റുകൾ:</span>
           <div style="display: flex; gap: 6px;">
-            <button type="button" id="template-sql-btn" class="btn secondary small-btn" style="padding: 4px 8px; font-size: 0.75rem;">📄 സാമ്പിൾ SQL</button>
-            <button type="button" id="template-csv-btn" class="btn secondary small-btn" style="padding: 4px 8px; font-size: 0.75rem;">📊 സാമ്പിൾ CSV</button>
-            <button type="button" id="template-json-btn" class="btn secondary small-btn" style="padding: 4px 8px; font-size: 0.75rem;">📋 സാമ്പിൾ JSON</button>
-            <button type="button" id="clear-terminal-btn" class="btn secondary small-btn" style="padding: 4px 8px; font-size: 0.75rem; color: #f87171;">ക്ലിയർ</button>
+            <button type="button" id="template-sql-btn" class="btn secondary small-btn" style="padding: 4px 8px; font-size: 0.75rem;">📄 SQL</button>
+            <button type="button" id="template-csv-btn" class="btn secondary small-btn" style="padding: 4px 8px; font-size: 0.75rem;">📊 CSV</button>
+            <button type="button" id="template-json-btn" class="btn secondary small-btn" style="padding: 4px 8px; font-size: 0.75rem;">📋 JSON</button>
+            <button type="button" id="clear-terminal-btn" class="btn secondary small-btn" style="padding: 4px 8px; font-size: 0.75rem; color: #f87171;" data-i18n="clear_btn">ക്ലിയർ</button>
           </div>
         </div>
 
         <div style="position: relative;">
-          <textarea id="terminal-data-input" rows="8" style="width: 100%; font-family: monospace; font-size: 0.85rem; background: #0b0f19; border: 1px solid rgba(255, 255, 255, 0.15); border-radius: 8px; padding: 12px; color: #38bdf8; line-height: 1.5; resize: vertical;" placeholder="SQL INSERT, CSV, അല്ലെങ്കിൽ JSON ഡാറ്റ ഇവിടെ പേസ്റ്റ് ചെയ്യുക...
-ഉദാ:
-INSERT INTO books (title, author, category, barcode, book_number) VALUES
-('ആടുജീവിതം', 'ബെന്യാമിൻ', 'നോവലുകൾ', '978817208101', 'B-101'),
-('രണ്ടാമൂഴം', 'എം.ടി. വാസുദേവൻ നായർ', 'നോവലുകൾ', '978817208102', 'B-102');"></textarea>
+          <textarea id="terminal-data-input" rows="8" style="width: 100%; font-family: monospace; font-size: 0.85rem; background: #0b0f19; border: 1px solid rgba(255, 255, 255, 0.15); border-radius: 8px; padding: 12px; color: #38bdf8; line-height: 1.5; resize: vertical;" placeholder="SQL INSERT, CSV, JSON..."></textarea>
         </div>
 
         <div style="display: flex; gap: 10px; margin-top: 12px;">
           <button type="button" id="analyze-terminal-data-btn" class="btn secondary" style="flex: 1;">
             <i data-lucide="cpu"></i>
-            <span>ഡാറ്റ വിശകലനം ചെയ്യുക (Analyze & Preview)</span>
+            <span data-i18n="term_analyze">ഡാറ്റ വിശകലനം ചെയ്യുക (Analyze)</span>
           </button>
           <button type="button" id="import-terminal-books-btn" class="btn primary" style="flex: 1;" disabled>
             <i data-lucide="sparkles"></i>
-            <span>ഷെൽഫിലേക്ക് ബുക്കുകൾ ചേർക്കുക (<span id="parsed-books-count">0</span>)</span>
+            <span><span data-i18n="term_import">ഷെൽഫിലേക്ക് ചേർക്കുക</span> (<span id="parsed-books-count">0</span>)</span>
           </button>
         </div>
 
         <!-- Live Parsed Preview Table -->
         <div id="terminal-preview-section" style="display: none; margin-top: 16px;">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-            <h4 style="font-size: 0.85rem; color: #f1f5f9; font-weight: 600;">പരിശോധിച്ച വിവരങ്ങൾ (Parsed Books Preview)</h4>
-            <span style="font-size: 0.75rem; background: rgba(56, 189, 248, 0.15); color: #38bdf8; padding: 2px 8px; border-radius: 999px; border: 1px solid rgba(56, 189, 248, 0.3);">പ്ലേസ്‌മെന്റ്: മിഡിൽ റാക്ക് (Rack 3) ➔ മുകൾഭാഗം ➔ താഴെഭാഗം</span>
+            <h4 style="font-size: 0.85rem; color: #f1f5f9; font-weight: 600;" data-i18n="term_preview_title">പരിശോധിച്ച വിവരങ്ങൾ (Preview)</h4>
+            <span style="font-size: 0.75rem; background: rgba(56, 189, 248, 0.15); color: #38bdf8; padding: 2px 8px; border-radius: 999px; border: 1px solid rgba(56, 189, 248, 0.3);">Rack 3 ➔ 4/5 ➔ 2/1</span>
           </div>
           <div class="manage-table-wrapper" style="max-height: 200px; overflow-y: auto;">
             <table class="manage-table">
               <thead>
                 <tr>
-                  <th>ടൈറ്റിൽ</th>
-                  <th>എഴുത്തുകാരൻ</th>
-                  <th>കാറ്റഗറി</th>
-                  <th>ബാർകോഡ്</th>
-                  <th>ബുക്ക് നമ്പർ</th>
-                  <th>ടാർഗറ്റ് റാക്ക്</th>
+                  <th data-i18n="col_title">ടൈറ്റിൽ</th>
+                  <th data-i18n="col_author">എഴുത്തുകാരൻ</th>
+                  <th data-i18n="col_category">കാറ്റഗറി</th>
+                  <th data-i18n="col_barcode">ബാർകോഡ്</th>
+                  <th data-i18n="col_book_num">ബുക്ക് നമ്പർ</th>
+                  <th data-i18n="col_target_rack">ടാർഗറ്റ് റാക്ക്</th>
                 </tr>
               </thead>
               <tbody id="terminal-preview-tbody"></tbody>
@@ -916,8 +1016,266 @@ INSERT INTO books (title, author, category, barcode, book_number) VALUES
     </div>
   </div>
 
+  <!-- Material Grading & Custom Texture Studio Modal (Unblurred Live Side Studio) -->
+  <div id="material-studio-modal" class="modal-backdrop material-studio-backdrop" style="display: none;">
+    <div class="modal-dialog ms-dialog">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <div class="modal-icon" style="background: rgba(245, 158, 11, 0.2); color: #fbbf24;">
+            <i data-lucide="palette"></i>
+          </div>
+          <div>
+            <h2 data-i18n="ms_title">കളർ ഗ്രേഡിംഗ് & ടെക്സ്ചർ സ്റ്റുഡിയോ</h2>
+            <p data-i18n="ms_subtitle">സ്റ്റീൽ, തടി, റൂഫ്, ചുമർ എന്നിവയുടെ നിറവും ടെക്സ്ചറും വെവ്വേറെ നിയന്ത്രിക്കുക</p>
+          </div>
+        </div>
+        <button id="close-material-modal-btn" class="close-btn">
+          <i data-lucide="x"></i>
+        </button>
+      </div>
+
+      <div class="modal-body" style="padding: 14px 18px;">
+        <!-- Group 1: Shelves, Walls & Floor Tiles -->
+        <div class="ms-tabs-group-label" data-i18n="ms_grp_room">ഷെൽഫ്, ചുമർ & നിലത്തെ ടൈൽ</div>
+        <div class="ms-part-tabs ms-four-tabs">
+          <button type="button" class="ms-part-tab active" data-ms-part="steel">
+            <span>⚙️</span>
+            <span data-i18n="ms_part_steel">സ്റ്റീൽ (Steel)</span>
+          </button>
+          <button type="button" class="ms-part-tab" data-ms-part="wood">
+            <span>🪵</span>
+            <span data-i18n="ms_part_wood">തടി (Wood)</span>
+          </button>
+          <button type="button" class="ms-part-tab" data-ms-part="walls">
+            <span>🧱</span>
+            <span data-i18n="ms_part_walls">ചുമർ (Walls)</span>
+          </button>
+          <button type="button" class="ms-part-tab" data-ms-part="floor">
+            <span>🪟</span>
+            <span data-i18n="ms_part_floor">ടൈൽസ് (Tiles)</span>
+          </button>
+        </div>
+
+        <!-- Group 2: Individual Ceiling Components -->
+        <div class="ms-tabs-group-label" data-i18n="ms_grp_ceiling">സീലിംഗ് ഭാഗങ്ങൾ (വെവ്വേറെ മാറ്റാം)</div>
+        <div class="ms-part-tabs ms-five-tabs">
+          <button type="button" class="ms-part-tab" data-ms-part="ceiling_slab">
+            <span>🏛️</span>
+            <span data-i18n="ms_part_cslab">റൂഫ് ബേസ്</span>
+          </button>
+          <button type="button" class="ms-part-tab" data-ms-part="ceiling_beams">
+            <span>🪵</span>
+            <span data-i18n="ms_part_cbeams">ബീമുകൾ</span>
+          </button>
+          <button type="button" class="ms-part-tab" data-ms-part="ceiling_led">
+            <span>💡</span>
+            <span data-i18n="ms_part_cled">LED സ്ട്രിപ്പ്</span>
+          </button>
+          <button type="button" class="ms-part-tab" data-ms-part="ceiling_bezels">
+            <span>🔘</span>
+            <span data-i18n="ms_part_cbezel">ലൈറ്റ് റിംഗ്</span>
+          </button>
+          <button type="button" class="ms-part-tab" data-ms-part="ceiling_bulbs">
+            <span>✨</span>
+            <span data-i18n="ms_part_cbulbs">ബൾബ് / വെളിച്ചം</span>
+          </button>
+        </div>
+
+        <!-- Crystal-Clear In-Panel Live Part Photo & Color Preview -->
+        <div class="ms-live-preview-card">
+          <div class="ms-preview-top">
+            <span id="ms-preview-part-title" class="ms-preview-badge">⚙️ Steel Frame & Slot Panel Preview</span>
+            <span id="ms-preview-metrics" class="ms-preview-metrics">Sat 100% • Con 100%</span>
+          </div>
+          <canvas id="ms-live-preview-canvas" width="760" height="270" class="ms-preview-canvas"></canvas>
+        </div>
+
+        <!-- Texture Presets + Custom Upload -->
+        <div class="ms-section-box">
+          <div class="ms-section-head">
+            <span data-i18n="ms_textures_label">ടെക്സ്ചർ തിരഞ്ഞെടുക്കുക / പുതിയത് ചേർക്കുക</span>
+            <label class="ms-upload-btn" for="ms-texture-file">
+              <i data-lucide="upload"></i>
+              <span data-i18n="ms_upload_btn">സ്വന്തം ടെക്സ്ചർ ചേർക്കുക</span>
+            </label>
+            <input type="file" id="ms-texture-file" accept="image/*" style="display: none;" />
+          </div>
+          <div id="ms-presets-grid" class="ms-presets-grid">
+            <!-- Populated dynamically per selected part -->
+          </div>
+          <div id="ms-custom-preview-bar" class="ms-custom-preview-bar" style="display: none;">
+            <img id="ms-custom-thumb" alt="custom texture" />
+            <span data-i18n="ms_custom_active">സ്വന്തം ടെക്സ്ചർ ഉപയോഗിക്കുന്നു (Custom Texture)</span>
+            <button type="button" id="ms-clear-custom-tex" class="btn secondary small-btn" style="padding: 4px 10px; font-size: 0.72rem;" data-i18n="ms_remove_tex">നീക്കുക</button>
+          </div>
+        </div>
+
+        <!-- Color Grading Controls (Saturation, Contrast, Brightness, Tint) -->
+        <div class="ms-section-box">
+          <div class="ms-slider-row">
+            <div class="ms-slider-label">
+              <span data-i18n="ms_saturation">സാച്ചുറേഷൻ (Saturation)</span>
+              <span id="ms-val-saturation" class="ms-val-badge">100%</span>
+            </div>
+            <input type="range" id="ms-saturation" min="0" max="200" step="2" value="100" />
+          </div>
+
+          <div class="ms-slider-row">
+            <div class="ms-slider-label">
+              <span data-i18n="ms_contrast">കോൺട്രാസ്റ്റ് (Contrast)</span>
+              <span id="ms-val-contrast" class="ms-val-badge">100%</span>
+            </div>
+            <input type="range" id="ms-contrast" min="50" max="180" step="2" value="100" />
+          </div>
+
+          <div class="ms-slider-row">
+            <div class="ms-slider-label">
+              <span data-i18n="ms_brightness">വെളിച്ചം (Brightness)</span>
+              <span id="ms-val-brightness" class="ms-val-badge">100%</span>
+            </div>
+            <input type="range" id="ms-brightness" min="60" max="150" step="2" value="100" />
+          </div>
+
+          <div class="ms-grade-row">
+            <div class="ms-grade-picker">
+              <span data-i18n="ms_color_grade">കളർ ഗ്രേഡ് (Color Grade)</span>
+              <div class="ms-color-wrap">
+                <input type="color" id="ms-color-grade" value="#3b82f6" />
+                <span id="ms-grade-hex" style="font-family: monospace; font-size: 0.78rem; color: #cbd5e1;">#3b82f6</span>
+              </div>
+            </div>
+            <div class="ms-grade-strength">
+              <div class="ms-slider-label">
+                <span data-i18n="ms_grade_mix">ഗ്രേഡ് അളവ് (Intensity)</span>
+                <span id="ms-val-strength" class="ms-val-badge">0%</span>
+              </div>
+              <input type="range" id="ms-grade-strength" min="0" max="100" step="2" value="0" />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer" style="display: flex; gap: 10px; justify-content: space-between; padding: 12px 18px;">
+        <button type="button" id="ms-reset-part-btn" class="btn secondary">
+          <i data-lucide="rotate-ccw"></i>
+          <span data-i18n="ms_reset_part">ഈ ഭാഗം റീസെറ്റ്</span>
+        </button>
+        <div style="display: flex; gap: 8px;">
+          <button type="button" id="ms-reset-all-btn" class="btn secondary" style="border-color: rgba(239, 68, 68, 0.4); color: #fca5a5;">
+            <span data-i18n="ms_reset_all">എല്ലാം ഡിഫോൾട്ട്</span>
+          </button>
+          <button type="button" id="ms-done-btn" class="btn primary">
+            <i data-lucide="check"></i>
+            <span data-i18n="done">പൂർത്തിയായി (Done)</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- On-Screen Walk / Move Controller -->
+  <div id="walk-nav-pad" class="walk-nav-pad" style="display: none;">
+    <button type="button" id="walk-forward-btn" class="walk-btn" title="മുന്നോട്ട് നടക്കുക (Forward - W)"><i data-lucide="arrow-up"></i></button>
+    <div style="display: flex; gap: 5px;">
+      <button type="button" id="walk-left-btn" class="walk-btn" title="ഇടത്തോട്ട് നടക്കുക (Left - A)"><i data-lucide="arrow-left"></i></button>
+      <button type="button" id="walk-backward-btn" class="walk-btn" title="പിന്നോട്ട് നടക്കുക (Backward - S)"><i data-lucide="arrow-down"></i></button>
+      <button type="button" id="walk-right-btn" class="walk-btn" title="വലത്തോട്ട് നടക്കുക (Right - D)"><i data-lucide="arrow-right"></i></button>
+    </div>
+  </div>
+
+  <!-- Miniature Library Map & Shelf Bag Modal -->
+  <div id="miniature-library-modal" class="modal-backdrop" style="display: none;">
+    <div class="modal-dialog large-dialog" style="max-width: 920px;">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <div class="modal-icon" style="background: rgba(56, 189, 248, 0.2); color: #38bdf8;">
+            <i data-lucide="map"></i>
+          </div>
+          <div>
+            <h2 data-i18n="mini_title">മിനിയേച്ചർ ലൈബ്രറി & ഷെൽഫ് ബാഗ്</h2>
+            <p data-i18n="mini_subtitle">ഷെൽഫുകൾ ഹൈഡ് ചെയ്ത് ബാഗിൽ സൂക്ഷിക്കാനും, സ്ഥാനം മാറ്റി റീ-ഓർഡർ ചെയ്യാനും ഇവിടെ ക്ലിക്ക് ചെയ്യുക</p>
+          </div>
+        </div>
+        <button id="close-miniature-modal-btn" class="close-btn">
+          <i data-lucide="x"></i>
+        </button>
+      </div>
+
+      <div class="modal-body" style="padding: 16px 20px;">
+        <!-- Mode Switcher Bar -->
+        <div class="mini-toolbar">
+          <div class="mini-mode-pills">
+            <button type="button" class="mini-mode-btn active" data-mini-mode="hide">
+              <span>🎒</span>
+              <span data-i18n="mini_mode_hide">ബാഗിലേക്ക് (Hide)</span>
+            </button>
+            <button type="button" class="mini-mode-btn" data-mini-mode="swap">
+              <span>🔄</span>
+              <span data-i18n="mini_mode_swap">സ്ഥാനം മാറ്റുക (Reorder / Swap)</span>
+            </button>
+            <button type="button" class="mini-mode-btn" data-mini-mode="view">
+              <span>👁️</span>
+              <span data-i18n="mini_mode_view">3D-യിൽ കാണുക</span>
+            </button>
+          </div>
+          <div id="mini-mode-hint" class="mini-mode-hint" data-i18n="mini_hint_hide">
+            മറയ്ക്കേണ്ട ഷെൽഫിൽ ക്ലിക്ക് ചെയ്താൽ അത് ബാഗിലേക്ക് മാറും
+          </div>
+        </div>
+
+        <!-- 2D Interactive Miniature Floor Plan -->
+        <div id="miniature-floor-map" class="miniature-floor-map">
+          <!-- Dynamically rendered by JS -->
+        </div>
+
+        <!-- Storage Bag Dock (Hidden Shelves Tray) -->
+        <div id="storage-bag-dock" class="storage-bag-dock">
+          <div class="bag-dock-header">
+            <div class="bag-dock-title">
+              <span id="bag-dock-icon" class="bag-dock-icon">🎒</span>
+              <strong data-i18n="bag_dock_title">സ്റ്റോറേജ് ബാഗ് (സൂക്ഷിച്ചുവെച്ച ഷെൽഫുകൾ)</strong>
+              <span id="bag-dock-count" class="bag-count-pill">0</span>
+            </div>
+            <span class="bag-dock-hint" data-i18n="bag_dock_hint">തിരികെ പഴയ സ്ഥലത്ത് വെക്കുകയോ മാപ്പിലെ വേറൊരു സ്ഥലം തിരഞ്ഞെടുത്ത് വെക്കുകയോ ചെയ്യാം</span>
+          </div>
+          <div id="bag-shelves-list" class="bag-shelves-list">
+            <!-- Populated by JS -->
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer" style="display: flex; gap: 10px; justify-content: space-between;">
+        <button type="button" id="mini-restore-all-btn" class="btn secondary" style="border-color: rgba(239, 68, 68, 0.4); color: #fca5a5;">
+          <i data-lucide="rotate-ccw"></i>
+          <span data-i18n="mini_restore_all">എല്ലാം തിരികെ വെക്കുക & റീസെറ്റ് (Restore All)</span>
+        </button>
+        <button type="button" id="mini-done-btn" class="btn primary">
+          <i data-lucide="check"></i>
+          <span data-i18n="done">പൂർത്തിയായി (Done)</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Hidden Inline Input for Direct 3D Sticker Typing (supports Malayalam IME & Enter save) -->
+  <input type="text" id="inline-sticker-input" autocomplete="off" style="position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0; font-size: 16px;" />
+
+  <!-- Subtle Floating Typing Hint (Only shown while actively typing on a 3D sticker) -->
+  <div id="inline-edit-hint" class="inline-edit-hint" style="display: none;">
+    <span>⌨️</span>
+    <span id="inline-edit-hint-text" data-i18n="inline_typing_hint">സ്റ്റിക്കറിൽ നേരിട്ട് ടൈപ്പ് ചെയ്യുക • സേവ് ചെയ്യാൻ Enter അമർത്തുക • കാൻസൽ: Esc</span>
+  </div>
+
+  <!-- Bottom Navigation Helper Hint -->
+  <div class="bottom-helper">
+    <div class="helper-pill">
+      <i data-lucide="compass" style="width: 15px; height: 15px; color: #38bdf8;"></i>
+      <span data-i18n="bottom_helper">മൗസ് ഡ്രാഗ് ചെയ്ത് ചുറ്റും നോക്കാം • സ്റ്റിക്കറിൽ തൊട്ട് നേരിട്ട് ടൈപ്പ് ചെയ്യാം • തറയിൽ ക്ലിക്ക് ചെയ്ത് നടക്കാം</span>
+    </div>
+  </div>
+
   <!-- Main JavaScript Application -->
-  <script src="app.js?v=3.0"></script>
+  <script src="app.js?v=4.4"></script>
 </body>
 
 </html>

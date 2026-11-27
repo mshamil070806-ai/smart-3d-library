@@ -27,7 +27,11 @@
     "category": "novels",
     "description": "മഹാഭാരതം ഭീമസേനന്റെ ഹൃദയവ്യഥകളിലൂടെയും ചിന്തകളിലൂടെയും ആവിഷ്കരിച്ച വിഖ്യാത കൃതി.",
     "color": "#0369a1",
-    "year": "1984"
+    "year": "1984",
+    "customFace": "back",
+    "customRack": 2,
+    "customBay": 2,
+    "customSlot": 14
   },
   {
     "id": "BK-004",
@@ -431,7 +435,12 @@
     "category": "poetry",
     "description": "ഉണ്ണിയെ മോഷ്ടിച്ച പൂതവും മാതൃസ്നേഹത്തിന്റെ അപാര ശക്തിയും പറയുന്ന നാടൻ കാവ്യം.",
     "color": "#831843",
-    "year": "1953"
+    "year": "1953",
+    "customShelf": "Right_Row3_Shelf2_HALF_SHELF_1Bay_5Rows",
+    "customFace": "front",
+    "customRack": 3,
+    "customBay": 1,
+    "customSlot": 5
   },
   {
     "id": "BK-044",
@@ -592,5 +601,19 @@
     "description": "മലബാറിന്റെ ഭൂമിശാസ്ത്രം, ജനജീവിതം, കാർഷിക രീതികൾ എന്നിവ പ്രതിപാദിക്കുന്ന ബൃഹദ്ഗ്രന്ഥം.",
     "color": "#92400e",
     "year": "1887"
+  },
+  {
+    "id": "BK-2645",
+    "barcode": "44",
+    "title": "jj",
+    "author": "ii",
+    "category": "uloomul_ukhra",
+    "color": "#d60505",
+    "year": "2023",
+    "description": "hi",
+    "customFace": "front",
+    "customRack": 5,
+    "customBay": 2,
+    "customSlot": 10
   }
 ]

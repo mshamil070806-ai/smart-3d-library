@@ -10,13 +10,38 @@ const state = {
   categories: [],
   shelves: [],
   shelfMap: {}, // key: shelf_name
+  shelfMeshMap: {}, // key: shelf_name -> mesh/group
+  shelfLabelMeshMap: {}, // key: shelf_name -> White_Category_Label THREE.Mesh
+  shelfLabelMeshList: [], // flat array of label meshes for hover raycasting
+  editingSticker: null, // { shelf, face, text, caretPos, caretVisible, lastBlink }
+  miniMode: 'hide', // 'hide' | 'swap' | 'view'
+  miniSwapSource: null,
+  miniPlaceBagShelf: null,
   activeCategory: 'all',
   focusedBookMesh: null,
   inspectedShelf: null,
   isNavigating: false,
   isOverviewMode: false,
+  isDoorAnimating: false,
+  isInspectingPlaque: false,
+  isEntranceAnimating: false,
+  lang: localStorage.getItem('smart_lib_lang') || 'ml',
   cameraMode: localStorage.getItem('lib_camera_mode') || 'systematic', // 'systematic' | 'free'
   originalBookTransform: null,
+  floorStackPadMesh: null,
+  wallMountedShelfGroup: null,
+  materialTargets: {
+    steel: [],
+    wood: [],
+    walls: [],
+    floorMat: null,
+    doorWallMat: null,
+    ceilingSlab: null,
+    ceilingBeams: null,
+    ceilingLed: null,
+    ceilingBezels: null,
+    ceilingBulbs: null
+  },
   roomArchitecture: {
     leftWall: null,
     rightWall: null,
@@ -356,9 +381,9 @@ function initThree() {
   scene.background = new THREE.Color('#141722');
   scene.fog = new THREE.FogExp2('#141722', 0.005);
 
-  // Camera - Positioned outside facing front wall, entrance door & memorial plaque
-  camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 80);
-  camera.position.set(0.35, 1.36, 9.8);
+  // Camera - Borderless angled entrance framing (starts slightly wider for arrival glide animation)
+  camera = new THREE.PerspectiveCamera(41.5, window.innerWidth / window.innerHeight, 0.1, 80);
+  camera.position.set(-0.76, 1.32, 10.22);
 
   // Group to hold all dynamic 3D books
   if (!booksGroup) booksGroup = new THREE.Group();
@@ -398,7 +423,8 @@ function initThree() {
   renderer.outputEncoding = THREE.sRGBEncoding;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.0;
-  renderer.shadowMap.enabled = false;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
   // Controls
   if (THREE.OrbitControls) {
@@ -409,11 +435,22 @@ function initThree() {
     controls.maxPolarAngle = Math.PI / 2 + 0.02; // Don't go below floor
     controls.minDistance = 0.4;
     controls.maxDistance = 22;
-    controls.target.set(0.35, 1.34, 7.45); // Focus on entrance door and memorial plaque
-    // Freeze rotation/zoom at entrance screen as requested by user
-    if (document.body.classList.contains('at-entrance')) {
-      controls.enabled = false;
-    }
+    controls.target.set(0.06, 1.32, 7.45); // Arrival initial target (settles to 0.10, 1.32, 7.45)
+    
+    window.applyCameraControlMode = function() {
+      if (!controls) return;
+      if (document.body.classList.contains('at-entrance')) {
+        controls.enabled = false;
+        return;
+      }
+      controls.enabled = true;
+      controls.enableRotate = true; // Mouse rotation enabled so user can look around 360 degrees!
+      controls.enableZoom = true;   // Smooth mouse zoom enabled!
+      controls.enablePan = true;
+      controls.dampingFactor = 0.08;
+    };
+
+    window.applyCameraControlMode();
     controls.update();
   }
 
@@ -425,6 +462,125 @@ function initThree() {
   window.state = state;
 
   window.addEventListener('resize', onWindowResize);
+  
+  // Track pointerdown to distinguish between mouse rotation drag and clean floor click
+  window.pointerDownPos = { x: 0, y: 0 };
+  window.pointerDownTime = 0;
+  let isPointerLooking = false;
+  let pointerPrevX = 0;
+  let pointerPrevY = 0;
+  let pointerDragDist = 0;
+  const camEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+
+  // 1. Mouse Wheel Walk: Walk smoothly down aisles in gaze direction
+  renderer.domElement.addEventListener('wheel', (e) => {
+    if (document.body.classList.contains('at-entrance')) return;
+    if (state.isOverviewMode) return;
+    e.preventDefault();
+
+    const forward = new THREE.Vector3();
+    camera.getWorldDirection(forward);
+    forward.y = 0;
+    if (forward.lengthSq() < 0.001) forward.set(0, 0, -1);
+    forward.normalize();
+
+    // Scroll UP (deltaY < 0) = Step forward; Scroll DOWN (deltaY > 0) = Step backward
+    const step = e.deltaY < 0 ? 0.38 : -0.38;
+    const delta = forward.clone().multiplyScalar(step);
+
+    const maxX = (state.roomArchitecture.wallDistance || 0.80) + 6.3;
+    const maxZ = 6.8;
+    const minZ = -((state.roomArchitecture.wallLength || 0.00) + 7.1);
+
+    const newX = THREE.MathUtils.clamp(camera.position.x + delta.x, -maxX, maxX);
+    const newZ = THREE.MathUtils.clamp(camera.position.z + delta.z, minZ, maxZ);
+
+    const actualMoveX = newX - camera.position.x;
+    const actualMoveZ = newZ - camera.position.z;
+
+    camera.position.x = newX;
+    camera.position.z = newZ;
+    if (controls && controls.target) {
+      controls.target.x += actualMoveX;
+      controls.target.z += actualMoveZ;
+    }
+  }, { passive: false });
+
+  // 2. First-Person Head Look: Mouse Drag turns head 360° from current position without swinging in circles
+  renderer.domElement.addEventListener('pointerdown', (e) => {
+    window.pointerDownPos = { x: e.clientX, y: e.clientY };
+    window.pointerDownTime = Date.now();
+    pointerDragDist = 0;
+
+    if (!document.body.classList.contains('at-entrance') && !state.isOverviewMode && !state.isNavigating) {
+      isPointerLooking = true;
+      pointerPrevX = e.clientX;
+      pointerPrevY = e.clientY;
+      camEuler.setFromQuaternion(camera.quaternion);
+    }
+  });
+
+  window.addEventListener('pointermove', (e) => {
+    if (!isPointerLooking) {
+      // Lightweight hover check on visible white shelf stickers to show text cursor
+      if (renderer && renderer.domElement && camera && raycaster && state.shelfLabelMeshList && state.shelfLabelMeshList.length > 0 && !document.body.classList.contains('at-entrance') && !state.isOverviewMode) {
+        if (e.target === renderer.domElement) {
+          const rect = renderer.domElement.getBoundingClientRect();
+          mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+          mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+          raycaster.setFromCamera(mouse, camera);
+          const hits = raycaster.intersectObjects(state.shelfLabelMeshList, false);
+          const hoveredVisible = hits.some(h => {
+            const sName = h.object.userData && h.object.userData.shelfName;
+            const s = sName ? state.shelfMap[sName] : null;
+            return s && !s.hidden;
+          });
+          renderer.domElement.style.cursor = hoveredVisible ? 'text' : 'grab';
+        }
+      }
+      return;
+    }
+    const dx = e.clientX - pointerPrevX;
+    const dy = e.clientY - pointerPrevY;
+    pointerPrevX = e.clientX;
+    pointerPrevY = e.clientY;
+    pointerDragDist += Math.hypot(dx, dy);
+
+    if (pointerDragDist > 3) {
+      // Pause OrbitControls so it doesn't swing the camera around the room center!
+      if (controls && controls.enabled) {
+        controls.enabled = false;
+      }
+
+      camEuler.y -= dx * 0.0032; // Yaw: Look left / right
+      camEuler.x -= dy * 0.0026; // Pitch: Look up / down
+      camEuler.x = Math.max(-Math.PI * 0.36, Math.min(Math.PI * 0.36, camEuler.x));
+
+      camera.quaternion.setFromEuler(camEuler);
+
+      // Keep OrbitControls target aligned directly in front of gaze direction
+      const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+      if (controls && controls.target) {
+        controls.target.copy(camera.position).addScaledVector(forward, 2.0);
+      }
+    }
+  });
+
+  const stopPointerLook = () => {
+    if (isPointerLooking) {
+      isPointerLooking = false;
+      if (controls && !document.body.classList.contains('at-entrance') && !state.isNavigating) {
+        const forward = new THREE.Vector3();
+        camera.getWorldDirection(forward);
+        controls.target.copy(camera.position).addScaledVector(forward, 2.0);
+        controls.enabled = true;
+      }
+    }
+  };
+
+  window.addEventListener('pointerup', stopPointerLook);
+  window.addEventListener('pointercancel', stopPointerLook);
+
   renderer.domElement.addEventListener('click', onCanvasClick);
   return true;
 }
@@ -433,39 +589,92 @@ function createArchitecturalCeiling() {
   const ceilingGroup = new THREE.Group();
   ceilingGroup.name = 'CeilingGroup';
 
-  // Base acoustic architectural ceiling slab resting flush on top of 2.64m walls
-  const ceilingGeo = new THREE.BoxGeometry(13.6, 0.08, 15.2);
+  // Base acoustic architectural ceiling slab forming recessed cavity above wooden beams
+  const ceilingGeo = new THREE.BoxGeometry(13.8, 0.06, 15.4);
   const ceilingMat = new THREE.MeshStandardMaterial({
-    color: 0x1f2430, // Clean deep modern architectural ceiling
-    roughness: 0.8,
-    metalness: 0.1,
-    side: THREE.DoubleSide // Solid from both sides
+    color: 0x181c26, // Deep architectural matte slab
+    roughness: 0.88,
+    metalness: 0.05,
+    side: THREE.DoubleSide
   });
+  ceilingMat.userData.origColorHex = ceilingMat.color.getHex();
+  ceilingMat.userData.origRoughness = ceilingMat.roughness;
+  ceilingMat.userData.origMetalness = ceilingMat.metalness;
   const ceilingMesh = new THREE.Mesh(ceilingGeo, ceilingMat);
-  ceilingMesh.position.set(0, 2.68, 0);
+  ceilingMesh.position.set(0, 2.70, 0); // bottom face at 2.67m
   ceilingMesh.receiveShadow = true;
   ceilingGroup.add(ceilingMesh);
 
-  // Modern linear architectural LED light panels (emissive glow)
-  const lightTrackMat = new THREE.MeshBasicMaterial({ color: 0xfffaed });
+  // Modern coffered acoustic beams (Teak wood finish matching shelves)
+  const beamMat = new THREE.MeshStandardMaterial({
+    color: 0x2b1e16, // Rich dark teak wood
+    roughness: 0.35,
+    metalness: 0.1
+  });
+  beamMat.userData.origColorHex = beamMat.color.getHex();
+  beamMat.userData.origRoughness = beamMat.roughness;
+  beamMat.userData.origMetalness = beamMat.metalness;
 
-  // Center corridor light strip
-  const centerTrackGeo = new THREE.BoxGeometry(0.35, 0.02, 13.5);
-  const centerTrack = new THREE.Mesh(centerTrackGeo, lightTrackMat);
-  centerTrack.position.set(0, 2.635, 0);
-  ceilingGroup.add(centerTrack);
+  state.materialTargets.ceilingSlab = ceilingMat;
+  state.materialTargets.ceilingBeams = beamMat;
 
-  // Left aisle light strip (X = -3.8)
-  const leftTrackGeo = new THREE.BoxGeometry(0.25, 0.02, 13.0);
-  const leftTrack = new THREE.Mesh(leftTrackGeo, lightTrackMat);
-  leftTrack.position.set(-3.8, 2.635, 0);
-  ceilingGroup.add(leftTrack);
+  // 6 Longitudinal beams running along Z — framing Left Aisle (-3.8), Center Aisle (0), Right Aisle (+3.8)
+  // Notice: NO beam at X = 0 so center downlights & LED coffers sit inside open bays, never under wood!
+  [-5.0, -2.6, -1.2, 1.2, 2.6, 5.0].forEach(x => {
+    const beamGeo = new THREE.BoxGeometry(0.14, 0.06, 14.8);
+    const beam = new THREE.Mesh(beamGeo, beamMat);
+    beam.position.set(x, 2.640, 0); // top 2.67m flush with slab, bottom 2.61m
+    beam.castShadow = true;
+    ceilingGroup.add(beam);
+  });
 
-  // Right aisle light strip (X = 3.8)
-  const rightTrackGeo = new THREE.BoxGeometry(0.25, 0.02, 13.0);
-  const rightTrack = new THREE.Mesh(rightTrackGeo, lightTrackMat);
-  rightTrack.position.set(3.8, 2.635, 0);
-  ceilingGroup.add(rightTrack);
+  // 6 Transverse cross beams running along X (creating 5 clean Z bays centered at -4.8, -2.4, 0, 2.4, 4.8)
+  [-6.0, -3.6, -1.2, 1.2, 3.6, 6.0].forEach(z => {
+    const beamGeo = new THREE.BoxGeometry(13.4, 0.06, 0.14);
+    const beam = new THREE.Mesh(beamGeo, beamMat);
+    beam.position.set(0, 2.640, z);
+    beam.castShadow = true;
+    ceilingGroup.add(beam);
+  });
+
+  // Lights placed STRICTLY inside each open coffer square (zero intersection with wood beams!)
+  const ledGlowMat = new THREE.MeshBasicMaterial({ color: 0xfffaed });
+  ledGlowMat.userData.origColorHex = ledGlowMat.color.getHex();
+  const bezelMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.3, metalness: 0.7 });
+  bezelMat.userData.origColorHex = bezelMat.color.getHex();
+  bezelMat.userData.origRoughness = bezelMat.roughness;
+  bezelMat.userData.origMetalness = bezelMat.metalness;
+  const lensMat = new THREE.MeshBasicMaterial({ color: 0xfff6dd });
+  lensMat.userData.origColorHex = lensMat.color.getHex();
+
+  state.materialTargets.ceilingLed = ledGlowMat;
+  state.materialTargets.ceilingBezels = bezelMat;
+  state.materialTargets.ceilingBulbs = lensMat;
+
+  const aisleXCenters = [-3.8, 0.0, 3.8];
+  const bayZCenters = [-4.8, -2.4, 0.0, 2.4, 4.8];
+
+  aisleXCenters.forEach(cx => {
+    bayZCenters.forEach(cz => {
+      // Recessed warm LED cove strips staying strictly inside the 2.26m x 2.26m open square coffer
+      const leftStrip = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.012, 1.72), ledGlowMat);
+      leftStrip.position.set(cx - 0.78, 2.664, cz);
+      ceilingGroup.add(leftStrip);
+
+      const rightStrip = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.012, 1.72), ledGlowMat);
+      rightStrip.position.set(cx + 0.78, 2.664, cz);
+      ceilingGroup.add(rightStrip);
+
+      // Circular downlight centered dead-middle inside this open coffer square
+      const bezel = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.018, 20), bezelMat);
+      bezel.position.set(cx, 2.661, cz);
+      ceilingGroup.add(bezel);
+
+      const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.095, 0.020, 20), lensMat);
+      lens.position.set(cx, 2.659, cz);
+      ceilingGroup.add(lens);
+    });
+  });
 
   scene.add(ceilingGroup);
   state.ceilingGroup = ceilingGroup;
@@ -482,42 +691,62 @@ function setupLighting() {
   ambientLight = new THREE.AmbientLight(0xfff5eb, 0.7);
   scene.add(ambientLight);
 
-  // Main directional light
-  dirLight = new THREE.DirectionalLight(0xfffaea, 0.8);
-  dirLight.position.set(2, 5, 2);
+  // Main directional light with soft realistic PCF shadows
+  dirLight = new THREE.DirectionalLight(0xfffaea, 0.85);
+  dirLight.position.set(2, 6, 2);
+  dirLight.castShadow = true;
+  dirLight.shadow.mapSize.width = 2048;
+  dirLight.shadow.mapSize.height = 2048;
+  dirLight.shadow.camera.near = 0.5;
+  dirLight.shadow.camera.far = 25;
+  dirLight.shadow.camera.left = -9;
+  dirLight.shadow.camera.right = 9;
+  dirLight.shadow.camera.top = 9;
+  dirLight.shadow.camera.bottom = -9;
+  dirLight.shadow.bias = -0.0005;
   scene.add(dirLight);
 
   // Central corridor lighting fixtures along the ceiling
+  aisleLights = [];
   const zPositions = [5.2, 2.6, 0.0, -2.6, -5.2];
   zPositions.forEach(z => {
     const pLight = new THREE.PointLight(0xfff1dc, 0.9, 11);
     pLight.position.set(0, 2.45, z);
+    pLight.userData.origColorHex = 0xfff1dc;
+    pLight.userData.origIntensity = 0.9;
     scene.add(pLight);
+    aisleLights.push(pLight);
   });
 
   // Left aisle downlights
   [-4.0, 0.0, 4.0].forEach(z => {
     const pLight = new THREE.PointLight(0xffeed8, 0.7, 7);
     pLight.position.set(-3.8, 2.45, z);
+    pLight.userData.origColorHex = 0xffeed8;
+    pLight.userData.origIntensity = 0.7;
     scene.add(pLight);
+    aisleLights.push(pLight);
   });
 
   // Right aisle downlights
   [-4.0, 0.0, 4.0].forEach(z => {
     const pLight = new THREE.PointLight(0xffeed8, 0.7, 7);
     pLight.position.set(3.8, 2.45, z);
+    pLight.userData.origColorHex = 0xffeed8;
+    pLight.userData.origIntensity = 0.7;
     scene.add(pLight);
+    aisleLights.push(pLight);
   });
 
-  // Exterior entrance architectural warm lighting
-  const entranceSpot = new THREE.SpotLight(0xfffaea, 3.2, 16, Math.PI / 3.0, 0.45, 1.2);
-  entranceSpot.position.set(0.35, 2.7, 9.4);
-  entranceSpot.target.position.set(0.35, 1.35, 7.41);
+  // Exterior entrance architectural warm lighting (broad soft wash so no dark ring border appears at top)
+  const entranceSpot = new THREE.SpotLight(0xfffaea, 2.8, 22, Math.PI * 0.48, 0.92, 1.0);
+  entranceSpot.position.set(0.1, 3.2, 11.5);
+  entranceSpot.target.position.set(0.1, 1.35, 7.41);
   scene.add(entranceSpot);
   scene.add(entranceSpot.target);
 
-  const entranceFill = new THREE.PointLight(0xfff5e6, 1.4, 10);
-  entranceFill.position.set(0.35, 1.7, 8.8);
+  const entranceFill = new THREE.PointLight(0xfff5e6, 1.45, 14);
+  entranceFill.position.set(0.2, 1.6, 9.8);
   scene.add(entranceFill);
 
   // Memorial Plaque accent spotlight
@@ -588,54 +817,86 @@ async function loadLayoutAndBooks() {
 // ==========================================================================
 // Entrance Door (5plank_door_light_oak.glb) & Gate Transition
 // ==========================================================================
-function createDoorFramingPanels() {
-  ['DoorHeaderPanel', 'DoorSidePanelLeft', 'DoorSidePanelRight'].forEach(name => {
+function createDoorFramingPanels(heightY = state.roomArchitecture.wallHeight || 2.68) {
+  ['DoorHeaderPanel', 'DoorSidePanelLeft', 'DoorSidePanelRight', 'ExteriorFacadeUpperBand', 'ExteriorFacadeLowerSeal'].forEach(name => {
     const existing = scene.getObjectByName(name);
-    if (existing) scene.remove(existing);
+    if (existing) {
+      scene.remove(existing);
+      if (existing.geometry) existing.geometry.dispose();
+      if (existing.material && existing.userData && existing.userData.ownsMat) existing.material.dispose();
+    }
   });
 
-  const wallMat = new THREE.MeshStandardMaterial({
-    color: 0xf5f3ee, // Warm architectural ivory white matching user picture
-    roughness: 0.88,
-    metalness: 0.02
-  });
+  // Reuse front wall material so door framing & exterior facade blend seamlessly (zero mismatched borders)
+  const frontWallMat = state.roomArchitecture.frontLeftWall && state.roomArchitecture.frontLeftWall.material;
+  let wallMat = frontWallMat;
+  let ownsMat = false;
+  if (!wallMat) {
+    ownsMat = true;
+    wallMat = new THREE.MeshStandardMaterial({
+      color: 0x9aa7b8,
+      roughness: 0.85,
+      metalness: 0.02
+    });
+    wallMat.userData.origMap = null;
+    wallMat.userData.origColorHex = 0x9aa7b8;
+    wallMat.userData.origRoughness = 0.85;
+    wallMat.userData.origMetalness = 0.02;
+  }
+  state.materialTargets.doorWallMat = wallMat;
 
-  // 1. Header panel above door: width 1.64m, height 0.30m, thickness 0.16m
-  // Wall opening height is 2.64m, door is 2.36m tall. Header covers from 2.35m to 2.65m
-  const headerGeo = new THREE.BoxGeometry(1.64, 0.30, 0.16);
-  const headerMesh = new THREE.Mesh(headerGeo, wallMat);
+  // Flush depth 0.1596m centered at Z=7.41 (front 7.4898m) seals doorway without gaps or z-fighting against Mesh_522/523
+  const scaledTopY = 2.64 * ((heightY || 2.68) / 2.68);
+  const headerHeight = Math.max(0.31, scaledTopY - 2.33);
+  const headerCenterY = 2.33 + headerHeight / 2;
+  const headerMesh = new THREE.Mesh(new THREE.BoxGeometry(1.51, headerHeight, 0.1596), wallMat);
   headerMesh.name = 'DoorHeaderPanel';
-  headerMesh.position.set(0, 2.50, 7.41);
+  headerMesh.userData.ownsMat = ownsMat;
+  headerMesh.position.set(0, headerCenterY, 7.41);
   headerMesh.receiveShadow = true;
   scene.add(headerMesh);
 
-  // 2. Left side architectural wall panel: width 0.28m, height 2.38m, thickness 0.16m
-  // Opening spans X = -0.795 to +0.795. Door width is 1.058m (X = -0.529 to +0.529)
-  // Left gap spans X = -0.795 to -0.529 (center X = -0.66)
-  const leftSideGeo = new THREE.BoxGeometry(0.28, 2.38, 0.16);
-  const leftSideMesh = new THREE.Mesh(leftSideGeo, wallMat);
+  const leftSideMesh = new THREE.Mesh(new THREE.BoxGeometry(0.240, scaledTopY, 0.1596), wallMat);
   leftSideMesh.name = 'DoorSidePanelLeft';
-  leftSideMesh.position.set(-0.66, 1.19, 7.41);
+  leftSideMesh.position.set(-0.635, scaledTopY / 2, 7.41);
   leftSideMesh.receiveShadow = true;
   scene.add(leftSideMesh);
 
-  // 3. Right side architectural wall panel: width 0.28m, height 2.38m, thickness 0.16m (center X = +0.66)
-  const rightSideGeo = new THREE.BoxGeometry(0.28, 2.38, 0.16);
-  const rightSideMesh = new THREE.Mesh(rightSideGeo, wallMat);
+  const rightSideMesh = new THREE.Mesh(new THREE.BoxGeometry(0.240, scaledTopY, 0.1596), wallMat);
   rightSideMesh.name = 'DoorSidePanelRight';
-  rightSideMesh.position.set(0.66, 1.19, 7.41);
+  rightSideMesh.position.set(0.635, scaledTopY / 2, 7.41);
   rightSideMesh.receiveShadow = true;
   scene.add(rightSideMesh);
+
+  // Exterior seamless facade bands above scaled wall top (Y>=scaledTopY) and below floor threshold (Y<=0)
+  const upperBand = new THREE.Mesh(new THREE.BoxGeometry(20.0, 2.2, 0.160), wallMat);
+  upperBand.name = 'ExteriorFacadeUpperBand';
+  upperBand.position.set(0, scaledTopY + 1.10, 7.41);
+  upperBand.receiveShadow = true;
+  scene.add(upperBand);
+
+  const lowerSeal = new THREE.Mesh(new THREE.BoxGeometry(20.0, 0.8, 0.160), wallMat);
+  lowerSeal.name = 'ExteriorFacadeLowerSeal';
+  lowerSeal.position.set(0, -0.4005, 7.41);
+  lowerSeal.receiveShadow = true;
+  scene.add(lowerSeal);
+
+  if (window.applyMaterialStudioPart && typeof studioState !== 'undefined' && typeof isPartDefault === 'function' && !isPartDefault(studioState.walls)) {
+    window.applyMaterialStudioPart('walls');
+  }
 }
 
 function updateDoorButtonUI() {
   const btn = document.getElementById('entrance-cam-btn');
+  const drawerStatus = document.getElementById('drawer-door-status');
+  const label = !isDoorOpen ? (window.t ? window.t('door_open') : 'തുറക്കുക') : (window.t ? window.t('door_close') : 'അടയ്ക്കുക');
+  if (drawerStatus) drawerStatus.textContent = label;
   if (!btn) return;
   if (!isDoorOpen) {
-    btn.innerHTML = '<i data-lucide="door-open"></i><span>വാതിൽ തുറക്കുക (Open)</span>';
+    btn.innerHTML = `<i data-lucide="door-open"></i><span>${label} (Open)</span>`;
     btn.title = "വാതിൽ തുറന്ന് ഉള്ളിലേക്ക് പ്രവേശിക്കുക";
   } else {
-    btn.innerHTML = '<i data-lucide="door-closed"></i><span>വാതിൽ അടയ്ക്കുക (Close)</span>';
+    btn.innerHTML = `<i data-lucide="door-closed"></i><span>${label} (Close)</span>`;
     btn.title = "വാതിൽ അടച്ച് പുറത്തേക്ക് ഇറങ്ങുക";
   }
   if (window.lucide && window.lucide.createIcons) {
@@ -698,7 +959,7 @@ function loadDoorModel() {
       // scaleY: 1.118 -> height 2.36m (tall, stately institutional door)
       // scaleZ: 0.85 -> slim depth (not bulky/thick)
       doorModel.scale.set(1.10, 1.118, 0.85);
-      doorModel.position.set(0, 0.00, 7.41);
+      doorModel.position.set(0, 0.00, 7.426); // Keeps slim leaf while front casing sits 2.6mm proud of 7.490 facade
 
       scene.add(doorModel);
       updateDoorButtonUI();
@@ -750,105 +1011,339 @@ function loadPlaqueModel() {
   );
 }
 
+function playEntranceArrivalAnimation() {
+  if (!camera || !controls) return;
+  const overlay = document.getElementById('entrance-gate-overlay');
+  state.isEntranceAnimating = true;
+
+  if (overlay) {
+    overlay.classList.remove('hero-revealed');
+    setTimeout(() => {
+      if (document.body.classList.contains('at-entrance') && !state.isInspectingPlaque && !isDoorOpen) {
+        overlay.classList.add('hero-revealed');
+      }
+    }, 380);
+  }
+
+  gsap.to(camera, {
+    fov: 41,
+    duration: 1.65,
+    ease: 'power3.out',
+    onUpdate: () => camera.updateProjectionMatrix()
+  });
+  gsap.to(camera.position, {
+    x: -0.68,
+    y: 1.32,
+    z: 10.12,
+    duration: 1.65,
+    ease: 'power3.out',
+    onUpdate: () => controls.update(),
+    onComplete: () => {
+      state.isEntranceAnimating = false;
+    }
+  });
+  gsap.to(controls.target, {
+    x: 0.10,
+    y: 1.32,
+    z: 7.45,
+    duration: 1.65,
+    ease: 'power3.out',
+    onUpdate: () => controls.update()
+  });
+}
+
+function zoomToPlaque() {
+  if (!camera || !controls || isDoorOpen || state.isDoorAnimating) return;
+  state.isInspectingPlaque = true;
+  state.isEntranceAnimating = true;
+  sfx.playClick();
+
+  const overlay = document.getElementById('entrance-gate-overlay');
+  const hero = document.querySelector('#entrance-gate-overlay .entrance-hero');
+  const backHint = document.getElementById('plaque-back-hint');
+  if (overlay) overlay.classList.add('plaque-inspecting');
+  if (hero) hero.classList.add('plaque-hidden');
+  if (backHint) backHint.style.display = 'inline-flex';
+
+  gsap.killTweensOf(camera);
+  gsap.killTweensOf(camera.position);
+  gsap.killTweensOf(controls.target);
+
+  gsap.to(camera, {
+    fov: 42,
+    duration: 1.05,
+    ease: 'power2.inOut',
+    onUpdate: () => camera.updateProjectionMatrix()
+  });
+  gsap.to(camera.position, {
+    x: 1.72,
+    y: 1.35,
+    z: 9.90,
+    duration: 1.05,
+    ease: 'power2.inOut',
+    onUpdate: () => controls.update(),
+    onComplete: () => {
+      state.isEntranceAnimating = false;
+    }
+  });
+  gsap.to(controls.target, {
+    x: 1.72,
+    y: 1.35,
+    z: 7.525,
+    duration: 1.05,
+    ease: 'power2.inOut',
+    onUpdate: () => controls.update()
+  });
+}
+
+function zoomOutFromPlaque() {
+  if (!camera || !controls || isDoorOpen || state.isDoorAnimating) return;
+  state.isInspectingPlaque = false;
+  state.isEntranceAnimating = true;
+  sfx.playClick();
+
+  const overlay = document.getElementById('entrance-gate-overlay');
+  const hero = document.querySelector('#entrance-gate-overlay .entrance-hero');
+  const backHint = document.getElementById('plaque-back-hint');
+  if (overlay) overlay.classList.remove('plaque-inspecting');
+  if (hero) hero.classList.remove('plaque-hidden');
+  if (backHint) backHint.style.display = 'none';
+
+  gsap.killTweensOf(camera);
+  gsap.killTweensOf(camera.position);
+  gsap.killTweensOf(controls.target);
+
+  gsap.to(camera, {
+    fov: 41,
+    duration: 1.05,
+    ease: 'power2.inOut',
+    onUpdate: () => camera.updateProjectionMatrix()
+  });
+  gsap.to(camera.position, {
+    x: -0.68,
+    y: 1.32,
+    z: 10.12,
+    duration: 1.05,
+    ease: 'power2.inOut',
+    onUpdate: () => controls.update(),
+    onComplete: () => {
+      state.isEntranceAnimating = false;
+    }
+  });
+  gsap.to(controls.target, {
+    x: 0.10,
+    y: 1.32,
+    z: 7.45,
+    duration: 1.05,
+    ease: 'power2.inOut',
+    onUpdate: () => controls.update()
+  });
+}
+
+function handleEntrancePointerClick(clientX, clientY) {
+  if (!document.body.classList.contains('at-entrance') || isDoorOpen || state.isDoorAnimating) return;
+
+  if (plaqueModel && raycaster && camera && mouse) {
+    mouse.x = (clientX / window.innerWidth) * 2 - 1;
+    mouse.y = -(clientY / window.innerHeight) * 2 + 1;
+    raycaster.setFromCamera(mouse, camera);
+    const hits = raycaster.intersectObjects(plaqueModel.children, true);
+    if (hits.length > 0) {
+      if (state.isInspectingPlaque) zoomOutFromPlaque();
+      else zoomToPlaque();
+      return;
+    }
+  }
+
+  if (state.isInspectingPlaque) {
+    zoomOutFromPlaque();
+    return;
+  }
+
+  openDoorAndEnter();
+}
+
 function openDoorAndEnter(callback) {
+  if (state.isDoorAnimating) return;
+  state.isDoorAnimating = true;
+  state.isInspectingPlaque = false;
+  state.isEntranceAnimating = false;
   isDoorOpen = true;
-  document.body.classList.remove('at-entrance');
   state.isOverviewMode = false;
   updateDoorButtonUI();
 
   const overlay = document.getElementById('entrance-gate-overlay');
+  const hero = document.querySelector('#entrance-gate-overlay .entrance-hero');
+  const backHint = document.getElementById('plaque-back-hint');
+  if (overlay) overlay.classList.remove('plaque-inspecting');
+  if (hero) hero.classList.remove('plaque-hidden');
+  if (backHint) backHint.style.display = 'none';
   if (overlay) overlay.classList.add('hidden');
 
   controls.enabled = false;
+  gsap.killTweensOf(camera);
+  gsap.killTweensOf(camera.position);
+  gsap.killTweensOf(controls.target);
 
   const tl = gsap.timeline({
     onComplete: () => {
-      controls.enabled = true;
+      state.isDoorAnimating = false;
+      document.body.classList.remove('at-entrance');
+      if (window.applyCameraControlMode) window.applyCameraControlMode();
+      else controls.enabled = true;
       updateDoorButtonUI();
+      const walkNav = document.getElementById('walk-nav-pad');
+      if (walkNav) walkNav.style.display = 'flex';
       if (callback) callback();
     }
   });
 
-  // Step 1: Depress door handle lever & play mechanical latch click sound
-  tl.call(() => sfx.playDoorLatch(), null, 0);
+  // Step 1: Straighten centered facing the FULL entrance door (top-to-bottom within borderless facade [0.004..2.626]) without zooming in
+  tl.to(camera, {
+    fov: 45.2,
+    duration: 0.72,
+    ease: 'power2.inOut',
+    onUpdate: () => camera.updateProjectionMatrix()
+  }, 0);
+
+  tl.to(camera.position, {
+    x: 0,
+    y: 1.315,
+    z: 10.64,
+    duration: 0.72,
+    ease: 'power2.inOut',
+    onUpdate: () => controls.update()
+  }, 0);
+
+  tl.to(controls.target, {
+    x: 0,
+    y: 1.315,
+    z: 7.45,
+    duration: 0.72,
+    ease: 'power2.inOut',
+    onUpdate: () => controls.update()
+  }, 0);
+
+  // Step 2: Depress door handle lever & play mechanical latch click sound once centered
+  tl.call(() => sfx.playDoorLatch(), null, 0.64);
   if (doorHandlePivot) {
     tl.to(doorHandlePivot.rotation, {
       z: -0.42, // handle rotates downward
       duration: 0.28,
       ease: 'power1.inOut'
-    }, 0);
+    }, 0.64);
   }
 
-  // Step 2: Door hinge begins swinging open & play wooden creak sound
-  tl.call(() => sfx.playDoorCreak(), null, 0.28);
+  // Step 3: Full door swings open smoothly in complete view
+  tl.call(() => sfx.playDoorCreak(), null, 0.84);
   if (doorHingePivot) {
     tl.to(doorHingePivot.rotation, {
       y: -Math.PI * 0.48, // Swing 86 degrees inward
-      duration: 1.8,
+      duration: 1.55,
       ease: 'power2.inOut'
-    }, 0.28);
+    }, 0.84);
   }
 
-  // Step 3: Handle springs back up smoothly
+  // Step 4: Handle springs back up cleanly
   if (doorHandlePivot) {
     tl.to(doorHandlePivot.rotation, {
       z: 0,
       duration: 0.25,
       ease: 'back.out(2)'
-    }, 0.65);
+    }, 1.22);
   }
 
-  // Step 4: Camera glides smoothly forward through doorway into corridor
+  // Step 5: Camera widens FOV smoothly and glides straight through the open door inside
+  tl.to(camera, {
+    fov: 50,
+    duration: 1.85,
+    ease: 'power2.inOut',
+    onUpdate: () => camera.updateProjectionMatrix()
+  }, 1.18);
+
   tl.to(camera.position, {
     x: 0,
     y: 1.55,
     z: 6.0,
-    duration: 2.2,
+    duration: 1.95,
     ease: 'power2.inOut',
     onUpdate: () => controls.update()
-  }, 0.5);
+  }, 1.18);
 
   tl.to(controls.target, {
     x: 0,
     y: 1.25,
     z: 0,
-    duration: 2.0,
+    duration: 1.85,
     ease: 'power2.out',
     onUpdate: () => controls.update()
-  }, 0.5);
+  }, 1.18);
+
+  // Reveal top header bar ONLY once camera steps inside the doorway
+  tl.call(() => document.body.classList.remove('at-entrance'), null, 2.52);
 }
 
 function closeDoorAndExit(callback) {
+  if (state.isDoorAnimating) return;
+  state.isDoorAnimating = true;
+  state.isInspectingPlaque = false;
+  state.isEntranceAnimating = false;
   isDoorOpen = false;
   updateDoorButtonUI();
 
   controls.enabled = false;
+  gsap.killTweensOf(camera);
+  gsap.killTweensOf(camera.position);
+  gsap.killTweensOf(controls.target);
 
   const tl = gsap.timeline({
     onComplete: () => {
+      state.isDoorAnimating = false;
       document.body.classList.add('at-entrance');
       controls.enabled = false; // Freeze orbit controls at entrance
       state.isOverviewMode = false;
       updateDoorButtonUI();
+      const walkNav = document.getElementById('walk-nav-pad');
+      if (walkNav) walkNav.style.display = 'none';
       const overlay = document.getElementById('entrance-gate-overlay');
-      if (overlay) overlay.classList.remove('hidden');
+      const hero = document.querySelector('#entrance-gate-overlay .entrance-hero');
+      const backHint = document.getElementById('plaque-back-hint');
+      if (hero) hero.classList.remove('plaque-hidden');
+      if (backHint) backHint.style.display = 'none';
+      if (overlay) {
+        overlay.classList.remove('plaque-inspecting');
+        overlay.classList.remove('hero-revealed');
+        overlay.classList.remove('hidden');
+        setTimeout(() => {
+          if (document.body.classList.contains('at-entrance') && !state.isInspectingPlaque && !isDoorOpen) {
+            overlay.classList.add('hero-revealed');
+          }
+        }, 120);
+      }
       if (callback) callback();
     }
   });
 
-  // Step 1: Camera glides back outside to front wall entrance view (Matches user screenshot)
+  // Step 1: Camera glides back outside to borderless angled entrance view
+  tl.to(camera, {
+    fov: 41,
+    duration: 1.8,
+    ease: 'power2.inOut',
+    onUpdate: () => camera.updateProjectionMatrix()
+  }, 0);
+
   tl.to(camera.position, {
-    x: 0.35,
-    y: 1.36,
-    z: 9.8,
+    x: -0.68,
+    y: 1.32,
+    z: 10.12,
     duration: 1.8,
     ease: 'power2.inOut',
     onUpdate: () => controls.update()
   }, 0);
 
   tl.to(controls.target, {
-    x: 0.35,
-    y: 1.34,
+    x: 0.10,
+    y: 1.32,
     z: 7.45,
     duration: 1.8,
     ease: 'power2.inOut',
@@ -885,6 +1380,197 @@ function closeDoorAndExit(callback) {
 }
 
 // ==========================================================================
+// Procedural Clean Default Floor Tile + Floor Studio Style Generators
+// ==========================================================================
+function createCleanDefaultFloorCanvas() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = 1024;
+  const ctx = canvas.getContext('2d');
+
+  ctx.fillStyle = '#0a0d14';
+  ctx.fillRect(0, 0, 1024, 1024);
+
+  const tileSize = 512;
+  const groutWidth = 2;
+  const rand = (seed) => {
+    const x = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
+    return x - Math.floor(x);
+  };
+
+  for (let x = 0; x < 1024; x += tileSize) {
+    for (let y = 0; y < 1024; y += tileSize) {
+      const grad = ctx.createLinearGradient(x, y, x + tileSize, y + tileSize);
+      grad.addColorStop(0, '#111824');
+      grad.addColorStop(0.5, '#0e141f');
+      grad.addColorStop(1, '#0b1019');
+      ctx.fillStyle = grad;
+      ctx.fillRect(x + groutWidth / 2, y + groutWidth / 2, tileSize - groutWidth, tileSize - groutWidth);
+
+      for (let s = 0; s < 75; s++) {
+        const seedBase = x * 13 + y * 29 + s * 7;
+        const sx = x + 3 + rand(seedBase) * (tileSize - 6);
+        const sy = y + 3 + rand(seedBase + 99) * (tileSize - 6);
+        ctx.fillStyle = s % 2 === 0 ? 'rgba(255,255,255,0.04)' : 'rgba(56,189,248,0.022)';
+        ctx.fillRect(sx, sy, 3, 2);
+      }
+
+      ctx.strokeStyle = 'rgba(255,255,255,0.04)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x + groutWidth / 2 + 1, y + groutWidth / 2 + 1, tileSize - groutWidth - 2, tileSize - groutWidth - 2);
+    }
+  }
+
+  ctx.strokeStyle = '#05070c';
+  ctx.lineWidth = groutWidth;
+  for (let x = 0; x <= 1024; x += tileSize) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 1024); ctx.stroke();
+  }
+  for (let y = 0; y <= 1024; y += tileSize) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(1024, y); ctx.stroke();
+  }
+  return canvas;
+}
+
+function createFloorTileTexture() {
+  const canvas = createCleanDefaultFloorCanvas();
+  state.materialTargets.origFloorCanvas = canvas;
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(6, 7);
+  texture.encoding = THREE.sRGBEncoding;
+  return texture;
+}
+
+function buildFloorStudioDesign(presetId, customImg = null) {
+  const size = 512;
+  const tileSize = 256;
+  const groutWidth = 1.5;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+
+  if (customImg) {
+    ctx.fillStyle = '#0a0d14';
+    ctx.fillRect(0, 0, size, size);
+    for (let x = 0; x < size; x += tileSize) {
+      for (let y = 0; y < size; y += tileSize) {
+        ctx.drawImage(customImg, x + groutWidth / 2, y + groutWidth / 2, tileSize - groutWidth, tileSize - groutWidth);
+        ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x + groutWidth / 2, y + groutWidth / 2, tileSize - groutWidth, tileSize - groutWidth);
+      }
+    }
+    return { canvas, bumpMap: null, roughness: 0.24, metalness: 0.28 };
+  }
+
+  if (presetId === 'default') {
+    const clean = state.materialTargets.origFloorCanvas || createCleanDefaultFloorCanvas();
+    ctx.drawImage(clean, 0, 0, size, size);
+    return { canvas, bumpMap: null, roughness: 0.16, metalness: 0.36 };
+  }
+
+  const rand = (seed) => {
+    const x = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
+    return x - Math.floor(x);
+  };
+
+  const palettes = {
+    marble_granite: { grout: '#070a10', c1: '#1f2937', c2: '#111827', vein: 'rgba(241,245,249,0.28)', vein2: 'rgba(253,230,138,0.18)', flecks: true, grip: false, r: 0.22, m: 0.30 },
+    white_carrara: { grout: '#94a3b8', c1: '#f1f5f9', c2: '#e2e8f0', vein: 'rgba(71,85,105,0.28)', vein2: 'rgba(180,145,95,0.22)', flecks: false, grip: false, r: 0.18, m: 0.15 },
+    warm_cream: { grout: '#8b7355', c1: '#e7dac6', c2: '#d5c1a3', vein: 'rgba(139,98,59,0.22)', vein2: 'rgba(255,255,255,0.25)', flecks: true, grip: false, r: 0.26, m: 0.12 },
+    anti_slip: { grout: '#05070b', c1: '#18202f', c2: '#101622', vein: null, vein2: null, flecks: true, grip: true, r: 0.56, m: 0.18 }
+  };
+  const pal = palettes[presetId] || palettes.marble_granite;
+
+  ctx.fillStyle = pal.grout;
+  ctx.fillRect(0, 0, size, size);
+
+  let bumpCanvas = null;
+  let bCtx = null;
+  if (pal.grip) {
+    bumpCanvas = document.createElement('canvas');
+    bumpCanvas.width = size;
+    bumpCanvas.height = size;
+    bCtx = bumpCanvas.getContext('2d');
+    bCtx.fillStyle = '#303030';
+    bCtx.fillRect(0, 0, size, size);
+  }
+
+  let slabIdx = 0;
+  for (let x = 0; x < size; x += tileSize) {
+    for (let y = 0; y < size; y += tileSize) {
+      slabIdx++;
+      const ix = x + groutWidth / 2;
+      const iy = y + groutWidth / 2;
+      const iw = tileSize - groutWidth;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(ix, iy, iw, iw);
+      ctx.clip();
+
+      const grad = ctx.createLinearGradient(ix, iy, ix + iw, iy + iw);
+      grad.addColorStop(0, pal.c1);
+      grad.addColorStop(1, pal.c2);
+      ctx.fillStyle = grad;
+      ctx.fillRect(ix, iy, iw, iw);
+      if (bCtx) { bCtx.fillStyle = '#888888'; bCtx.fillRect(ix, iy, iw, iw); }
+
+      if (pal.vein) {
+        for (let v = 0; v < 4; v++) {
+          const sx = ix + rand(slabIdx * 31 + v) * iw;
+          const sy = iy + rand(slabIdx * 47 + v) * iw * 0.4;
+          const ex = ix + rand(slabIdx * 59 + v) * iw;
+          const ey = iy + iw * (0.55 + rand(slabIdx * 67 + v) * 0.45);
+          ctx.strokeStyle = v === 1 ? pal.vein2 : pal.vein;
+          ctx.lineWidth = 2.6 - v * 0.4;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.bezierCurveTo(ix + rand(slabIdx * 71 + v) * iw, iy + rand(slabIdx * 83 + v) * iw, ix + rand(slabIdx * 97 + v) * iw, iy + rand(slabIdx * 103 + v) * iw, ex, ey);
+          ctx.stroke();
+        }
+      }
+
+      if (pal.flecks) {
+        for (let g = 0; g < 220; g++) {
+          const gx = ix + rand(slabIdx * 401 + g) * iw;
+          const gy = iy + rand(slabIdx * 503 + g) * iw;
+          ctx.fillStyle = g % 3 === 0 ? 'rgba(255,255,255,0.16)' : (g % 3 === 1 ? 'rgba(212,175,55,0.10)' : 'rgba(0,0,0,0.22)');
+          ctx.fillRect(gx, gy, 2, 2);
+        }
+      }
+
+      if (pal.grip) {
+        for (let gx = ix + 10; gx < ix + iw - 10; gx += 12) {
+          for (let gy = iy + 10; gy < iy + iw - 10; gy += 12) {
+            ctx.fillStyle = 'rgba(255,255,255,0.06)';
+            ctx.fillRect(gx, gy, 2.5, 2.5);
+            if (bCtx) { bCtx.fillStyle = '#ebebeb'; bCtx.fillRect(gx, gy, 3, 3); }
+          }
+        }
+      }
+
+      ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(ix + 0.5, iy + 0.5, iw - 1, iw - 1);
+      ctx.restore();
+    }
+  }
+
+  let bumpTex = null;
+  if (bumpCanvas) {
+    bumpTex = new THREE.CanvasTexture(bumpCanvas);
+    bumpTex.wrapS = THREE.RepeatWrapping;
+    bumpTex.wrapT = THREE.RepeatWrapping;
+    bumpTex.repeat.set(6, 7);
+  }
+  return { canvas, bumpMap: bumpTex, roughness: pal.r, metalness: pal.m };
+}
+
+// ==========================================================================
 // Load 3D Library Room Model (.GLB)
 // ==========================================================================
 function loadLibraryModel() {
@@ -917,7 +1603,11 @@ function loadLibraryModel() {
         let standardShelfLabelMat = null;
         let standardShelfSteelMat = null;
 
-        // Pass 1: Catalog standard full shelf materials (Teak_Wood_Mat.006, etc.)
+        const wallMatsSet = new Set();
+        const woodMatsSet = new Set();
+        const steelMatsSet = new Set();
+
+        // Pass 1: Catalog ALL shelf wood, steel, slot, and wall materials cleanly
         model.traverse((child) => {
           if (child.isMesh && child.material) {
             const mats = Array.isArray(child.material) ? child.material : [child.material];
@@ -927,56 +1617,79 @@ function loadLibraryModel() {
               if (m.name.includes('Adjustment_Slot_Dark_Mat.001')) standardShelfDarkSlotMat = m;
               if (m.name.includes('White_Category_Label_Mat.003')) standardShelfLabelMat = m;
               if (m.name.includes('Grey_Powder_Steel_Mat.006')) standardShelfSteelMat = m;
+              if (m.name.includes('Teak_Wood')) woodMatsSet.add(m);
+              if (m.name.includes('Grey_Powder_Steel') || m.name.includes('Adjustment_Slot')) steelMatsSet.add(m);
             });
           }
         });
 
-        // Pass 2: Traverse to apply materials, shadows, reflections
+        // Pre-clone standard materials once for efficiency (Teak wood, Dark slot, Steel)
+        if (standardShelfWoodMat) {
+          standardShelfWoodMat.roughness = 0.22;
+          standardShelfWoodMat.metalness = 0.12;
+          woodMatsSet.add(standardShelfWoodMat);
+        }
+        woodMatsSet.forEach(m => {
+          m.userData.origMap = m.map || null;
+          m.userData.origColorHex = m.color.getHex();
+          m.userData.origRoughness = m.roughness;
+          m.userData.origMetalness = m.metalness;
+        });
+        state.materialTargets.wood = Array.from(woodMatsSet);
+
+        if (standardShelfSteelMat) steelMatsSet.add(standardShelfSteelMat);
+        if (standardShelfDarkSlotMat) steelMatsSet.add(standardShelfDarkSlotMat);
+        steelMatsSet.forEach(m => {
+          m.userData.origMap = m.map || null;
+          m.userData.origColorHex = m.color.getHex();
+          m.userData.origRoughness = m.roughness;
+          m.userData.origMetalness = m.metalness;
+          m.userData.isDarkSlot = m.name && m.name.includes('Adjustment_Slot');
+        });
+        state.materialTargets.steel = Array.from(steelMatsSet);
+
+        state.shelfMeshMap = {};
+        state.shelfLabelMeshMap = {};
+        state.shelfLabelMeshList = [];
+
+        // Pass 2: Traverse to apply materials, shadows, floor grips, wall targets, and split Front/Back label plates
         model.traverse((child) => {
           if (child.isMesh) {
             child.castShadow = true;
             child.receiveShadow = true;
 
-            // Room Floor (Mesh_518): Dark polished tile with rich reflections
+            // Room Floor (Mesh_518): Clean default dark vitrified tile (customizable inside Studio -> Tiles)
             if (child.name === 'Mesh_518') {
               state.roomArchitecture.floor = child;
-              if (child.material) {
-                child.material.color = new THREE.Color('#0a0d14'); // Deep dark reflective tile
-                child.material.roughness = 0.14;
-                child.material.metalness = 0.42;
-              }
-            }
-
-            // Standardize half-shelf materials to match full shelves exactly
-            if (child.name === 'Right_Row3_Shelf2_HALF_SHELF_1Bay_5Rows_Model' || child.name.includes('HALF_SHELF')) {
-              if (Array.isArray(child.material)) {
-                if (standardShelfWoodMat) child.material[0] = standardShelfWoodMat;
-                if (standardShelfDarkSlotMat) child.material[1] = standardShelfDarkSlotMat;
-                if (standardShelfLabelMat) child.material[2] = standardShelfLabelMat;
-                if (standardShelfSteelMat) child.material[3] = standardShelfSteelMat;
-              } else if (child.material) {
-                if (standardShelfWoodMat && child.material.name.includes('Teak')) {
-                  child.material = standardShelfWoodMat;
-                }
-              }
-            }
-
-            // Shelf wooden finish (Teak wood): Rich reflections
-            if (child.name.includes('Shelf') || child.name.includes('Model')) {
-              const mats = Array.isArray(child.material) ? child.material : [child.material];
-              mats.forEach((m) => {
-                if (m && m.name && m.name.includes('Teak')) {
-                  m.roughness = 0.22;
-                  m.metalness = 0.12;
-                }
+              const floorTex = createFloorTileTexture();
+              child.material = new THREE.MeshStandardMaterial({
+                map: floorTex,
+                roughness: 0.16,
+                metalness: 0.36,
+                color: new THREE.Color('#ffffff')
               });
+              child.material.userData.origMap = floorTex;
+              child.material.userData.origBumpMap = null;
+              child.material.userData.origRoughnessMap = null;
+              child.material.userData.origColorHex = 0xffffff;
+              child.material.userData.origRoughness = 0.16;
+              child.material.userData.origMetalness = 0.36;
+              state.materialTargets.floorMat = child.material;
+              child.receiveShadow = true;
             }
 
-            // Room Walls: Soft architectural matte finish
+            // Room Walls: Soft architectural matte finish + register for Wall Paint studio
             if (['Mesh_519', 'Mesh_520', 'Mesh_521', 'Mesh_522', 'Mesh_523'].includes(child.name)) {
               if (child.material) {
                 child.material.roughness = 0.85;
                 child.material.metalness = 0.02;
+                if (child.material.userData.origColorHex === undefined) {
+                  child.material.userData.origMap = child.material.map || null;
+                  child.material.userData.origColorHex = child.material.color.getHex();
+                  child.material.userData.origRoughness = child.material.roughness;
+                  child.material.userData.origMetalness = child.material.metalness;
+                }
+                wallMatsSet.add(child.material);
               }
             }
 
@@ -989,36 +1702,79 @@ function loadLibraryModel() {
           }
         });
 
-        // Ensure standard shelf wood material has proper reflections
-        if (standardShelfWoodMat) {
-          standardShelfWoodMat.roughness = 0.22;
-          standardShelfWoodMat.metalness = 0.12;
-        }
+        state.materialTargets.walls = Array.from(wallMatsSet);
 
         // Perfectly fit and level half-shelf in the center gap between Shelf 1 and Shelf 3
         const halfShelfParent = model.getObjectByName('Right_Row3_Shelf2_HALF_SHELF_1Bay_5Rows');
         if (halfShelfParent) {
-          halfShelfParent.position.set(4.275, -0.0575, -3.101); // -0.0575 perfectly levels top at 2.0425m, flush with full shelves!
+          halfShelfParent.position.set(4.263, -0.0575, -3.101); // -0.0575 perfectly levels top at 2.0425m, flush with 2mm clearance!
         }
-        const halfShelfMesh = model.getObjectByName('Right_Row3_Shelf2_HALF_SHELF_1Bay_5Rows_Model');
-        if (halfShelfMesh) {
-          halfShelfMesh.position.set(0, 0, 0); // Mesh local origin at 0
-          if (standardShelfWoodMat) {
-            if (Array.isArray(halfShelfMesh.material)) {
-              halfShelfMesh.material[0] = standardShelfWoodMat;
-              if (standardShelfDarkSlotMat) halfShelfMesh.material[1] = standardShelfDarkSlotMat;
-              if (standardShelfLabelMat) halfShelfMesh.material[2] = standardShelfLabelMat;
-              if (standardShelfSteelMat) halfShelfMesh.material[3] = standardShelfSteelMat;
-            } else {
-              halfShelfMesh.material = standardShelfWoodMat;
-            }
+        const halfShelfModelGroup = model.getObjectByName('Right_Row3_Shelf2_HALF_SHELF_1Bay_5Rows_Model');
+        if (halfShelfModelGroup) {
+          halfShelfModelGroup.position.set(0, 0, 0);
+        }
+
+        // Pass 3: Configure every shelf group's submeshes (including multi-primitive GLTFLoader Groups)
+        model.traverse((node) => {
+          if (!node.name) return;
+          if ((node.name.startsWith('Left_') || node.name.startsWith('Right_')) && !node.name.endsWith('_Model')) {
+            // Confirm this is a top-level shelf container (not a child primitive mesh)
+            if (node.isMesh && !node.name.includes('Shelf')) return;
+            const sName = node.name;
+            const isHalf = sName.includes('HALF_SHELF');
+            state.shelfMeshMap[sName] = node;
+
+            node.traverse((sub) => {
+              if (!sub.isMesh) return;
+              sub.userData.shelfName = sName;
+
+              const mat = Array.isArray(sub.material) ? sub.material[0] : sub.material;
+              const matName = (mat && mat.name) ? mat.name : '';
+
+              // Standardize Half Shelf wood/slot/steel materials to match full shelves
+              if (isHalf && !Array.isArray(sub.material)) {
+                if (matName.includes('Teak') && standardShelfWoodMat) sub.material = standardShelfWoodMat;
+                else if (matName.includes('Adjustment_Slot') && standardShelfDarkSlotMat) sub.material = standardShelfDarkSlotMat;
+                else if (matName.includes('Grey_Powder_Steel') && standardShelfSteelMat) sub.material = standardShelfSteelMat;
+              }
+
+              // Discover the White_Category_Label plate mesh inside this shelf
+              if (matName.includes('White_Category_Label')) {
+                state.shelfLabelMeshMap[sName] = sub;
+                state.shelfLabelMeshList.push(sub);
+                sub.userData.isLabelMesh = true;
+
+                // Split geometry groups so Back plate (-Z, indices 0..35) and Front plate (+Z, indices 36..71)
+                // render completely independent white stickers!
+                if (sub.geometry && sub.geometry.index && sub.geometry.index.count === 72 && !sub.userData.isSplitLabelGeo) {
+                  sub.geometry = sub.geometry.clone();
+                  sub.geometry.clearGroups();
+                  sub.geometry.addGroup(0, 36, 0);   // Material 0 = Back (-Z)
+                  sub.geometry.addGroup(36, 36, 1);  // Material 1 = Front (+Z)
+                  sub.userData.isSplitLabelGeo = true;
+
+                  const baseMat = (standardShelfLabelMat || mat).clone();
+                  const backMat = baseMat.clone();
+                  const frontMat = baseMat.clone();
+                  backMat.roughness = 0.35;
+                  backMat.metalness = 0.0;
+                  frontMat.roughness = 0.35;
+                  frontMat.metalness = 0.0;
+                  sub.material = [backMat, frontMat];
+                }
+              }
+            });
           }
-        }
+        });
 
         scene.add(model);
         state.libraryModel = model;
         state.modelLoaded = true;
-        console.log('3D Library GLB loaded successfully!');
+        console.log('3D Library GLB loaded successfully! Cataloged label meshes:', Object.keys(state.shelfLabelMeshMap).length);
+
+        // Apply saved hidden status and reordered shelf coordinates to 3D models
+        syncAllShelvesFromState();
+        updateBagCountersUI();
 
         // Load and fit entrance door
         loadDoorModel();
@@ -1030,11 +1786,32 @@ function loadLibraryModel() {
         const savedHeight = parseFloat(localStorage.getItem('smart_library_wall_height')) || 2.68;
         updateRoomDimensions(savedDist, savedLen, savedHeight, false);
 
-        // Populate 3D books on the shelves
+        // Build dedicated Wall-Mounted Shelf on Right Front Wall for uncategorized books
+        buildWallMountedUncatShelf();
+
+        // Populate 3D books on the shelves & wall shelf
         rebuildAll3DBooks();
 
-        // Hide loading screen smoothly
-        setTimeout(hideLoading, 350);
+        // Update the physical white category stickers directly on every shelf model (Front & Back)
+        rebuildAllBuiltinShelfStickers();
+
+        // Apply saved custom Material Studio settings only if customized (non-destructive!)
+        if (window.applyAllMaterialStudio) {
+          window.applyAllMaterialStudio();
+        }
+
+        // Re-render stickers once web fonts (Noto Sans Malayalam / Manrope) finish loading
+        if (document.fonts && document.fonts.ready) {
+          document.fonts.ready.then(() => rebuildAllBuiltinShelfStickers());
+        }
+
+        // Hide loading screen & trigger smooth entrance arrival animation
+        setTimeout(() => {
+          hideLoading();
+          if (document.body.classList.contains('at-entrance') && !isDoorOpen) {
+            playEntranceArrivalAnimation();
+          }
+        }, 320);
       } catch (err) {
         console.error('Error during library model post-processing:', err);
         showLoadingError('മോഡൽ തയ്യാറാക്കുന്നതിൽ പിശക്: ' + err.message);
@@ -1103,7 +1880,7 @@ function updateRoomDimensions(widthDist, lengthDist, heightDist, persist = true)
   const wallX = 6.642 + distX;
   const scaleRatioX = wallX / 6.73;
   const newFrontWidth = wallX - 0.75;
-  const frontScale = newFrontWidth / 5.98;
+  const frontScale = newFrontWidth / 5.90; // Exact unscaled Mesh_522/523 width is 5.90m (avoids door-side gap)
 
   const wallZ = 7.41 + distZ;
   const scaleRatioZ = wallZ / 7.41;
@@ -1154,6 +1931,17 @@ function updateRoomDimensions(widthDist, lengthDist, heightDist, persist = true)
     state.ceilingGroup.scale.z = scaleRatioZ;
   }
 
+  // Seamless dynamic door framing (zero gaps above door or at side wall cuttings)
+  createDoorFramingPanels(heightY);
+
+  // Keep Wall-Mounted Shelf anchored flush against Right Wall inner surface
+  if (typeof syncWallMountedShelfPosition === 'function') {
+    const didMoveWallShelf = syncWallMountedShelfPosition();
+    if (didMoveWallShelf && booksGroup && booksGroup.children.length > 0 && typeof rebuildAll3DBooks === 'function') {
+      rebuildAll3DBooks();
+    }
+  }
+
   // Update slider displays
   const distSlider = document.getElementById('wall-distance-slider');
   const distVal = document.getElementById('wall-distance-value');
@@ -1175,6 +1963,14 @@ function updateRoomDimensions(widthDist, lengthDist, heightDist, persist = true)
     localStorage.setItem('smart_library_wall_length', distZ.toString());
     localStorage.setItem('smart_library_wall_height', heightY.toString());
   }
+}
+
+function resetRoomDimensions() {
+  localStorage.removeItem('smart_library_wall_distance');
+  localStorage.removeItem('smart_library_wall_length');
+  localStorage.removeItem('smart_library_wall_height');
+  updateRoomDimensions(0.80, 0.00, 2.68, true);
+  sfx.playSuccess();
 }
 
 function updateWallDistance(distanceInMeters, persist = true) {
@@ -1274,12 +2070,13 @@ function createBookTextures(book) {
   cCtx.font = '24px "Noto Sans Malayalam", "Manrope", sans-serif';
   cCtx.fillText(book.author, 256, 320);
 
-  // Category Tag
-  const catObj = state.categories.find(c => c.id === book.category);
-  const catName = catObj ? catObj.name.split(' ')[0] : book.category;
+  // Category Tag (Localized)
+  const catName = typeof getCategoryDisplayName === 'function'
+    ? getCategoryDisplayName(book.category, true)
+    : (book.category || 'GENERAL');
   cCtx.fillStyle = '#d4af37';
-  cCtx.font = 'bold 18px "Manrope", sans-serif';
-  cCtx.fillText(`[ ${catName.toUpperCase()} ]`, 256, 380);
+  cCtx.font = 'bold 18px "Noto Sans Malayalam", "Manrope", sans-serif';
+  cCtx.fillText(`[ ${String(catName).toUpperCase()} ]`, 256, 380);
 
   // Barcode on Front Cover Bottom
   drawBarcodeOnCanvas(cCtx, book.barcode || '1234567890123', 156, 420, 200, 45);
@@ -1384,8 +2181,11 @@ function createBook3DMesh(book, slot) {
   mesh.castShadow = true;
   mesh.receiveShadow = true;
 
-  // Set position & rotation from slot
+  // Set position & rotation from slot (preserving Euler order e.g. 'YXZ' for floor stacks)
   mesh.position.set(slot.position.x, slot.position.y, slot.position.z);
+  if (slot.rotation && slot.rotation.order) {
+    mesh.rotation.order = slot.rotation.order;
+  }
   mesh.rotation.set(slot.rotation.x, slot.rotation.y, slot.rotation.z);
 
   // Store metadata
@@ -1393,6 +2193,7 @@ function createBook3DMesh(book, slot) {
     isBook: true,
     book: book,
     slot: slot,
+    shelfName: slot.shelfName,
     originalPosition: mesh.position.clone(),
     originalRotation: mesh.rotation.clone()
   };
@@ -1413,20 +2214,44 @@ function createBook3DMesh(book, slot) {
  * 3. Each rack has 2 bays (Bay 1 Left, Bay 2 Right) separated by center divider post.
  * 4. Supports custom placement (customRack, customBay, customSlot) per book!
  */
+const EXTRA_CATEGORY_NAMES = {
+  science: { en: 'Science', ml: 'ശാസ്ത്രം (Science)', ar: 'العلوم', hi: 'विज्ञान', ta: 'அறிவியல்' },
+  literature: { en: 'Literature', ml: 'സാഹിത്യം (Literature)', ar: 'الأدب', hi: 'साहित्य', ta: 'இலக்கியம்' },
+  education: { en: 'Education', ml: 'വിദ്യാഭ്യാസം (Education)', ar: 'التعليم', hi: 'शिक्षा', ta: 'கல்வி' },
+  technology: { en: 'Technology', ml: 'സാങ്കേതികം (Tech)', ar: 'التقنية', hi: 'प्रौद्योगिकी', ta: 'தொழில்நுட்பம்' }
+};
+
+function getCategoryDisplayName(catId, short = false, langOverride = null) {
+  const lang = langOverride || state.lang || 'ml';
+  if (!catId) return '';
+  const catObj = (state.categories || []).find(c => c.id === catId);
+  if (catObj) {
+    if (lang === 'en') return catObj.name_en || (catObj.names && catObj.names.en) || catObj.name.split(' (')[0];
+    if (catObj.names && catObj.names[lang]) {
+      return short ? catObj.names[lang].split(' (')[0] : catObj.names[lang];
+    }
+    return short ? catObj.name.split(' (')[0] : catObj.name;
+  }
+  const extra = EXTRA_CATEGORY_NAMES[String(catId).toLowerCase()];
+  if (extra) {
+    const val = extra[lang] || extra.en;
+    return short ? val.split(' (')[0] : val;
+  }
+  return String(catId);
+}
+
 function getRackName(rackNum) {
-  const names = {
-    1: 'റാക്ക് 1 (ഏറ്റവും താഴെ)',
-    2: 'റാക്ക് 2 (താഴത്തെ നടുവിൽ)',
-    3: 'റാക്ക് 3 (നടുവിലെ റാക്ക്)',
-    4: 'റാക്ക് 4 (മുകളിലെ നടുവിൽ)',
-    5: 'റാക്ക് 5 (ഏറ്റവും മുകളിൽ)'
-  };
-  return names[rackNum] || `റാക്ക് ${rackNum}`;
+  const k = `rack_${rackNum}`;
+  if (window.t) {
+    const res = window.t(k);
+    if (res && res !== k) return res;
+  }
+  return `Rack ${rackNum}`;
 }
 
 function getShelfFaceCategory(shelf, face = 'front') {
   if (shelf.category_mode === 'split') {
-    return face === 'back' ? (shelf.category_back || shelf.category) : (shelf.category_front || shelf.category);
+    return face === 'back' ? (shelf.category_back || null) : (shelf.category_front || null);
   }
   if (shelf.category) return shelf.category;
   const cat = state.categories.find(c => c.side === shelf.side && c.rows && c.rows.includes(shelf.row));
@@ -1434,13 +2259,12 @@ function getShelfFaceCategory(shelf, face = 'front') {
 }
 
 function computeShelfSlotCoordinates(targetShelf, rackNum, bayNum, slotInBay, face = 'front') {
-  // Center Y heights for 0.24m tall book resting on wooden planks
   const rackLevels = {
-    1: 0.202, // Bottom rack (Plank at 0.082)
-    2: 0.585, // Lower middle (Plank at 0.465)
-    3: 0.965, // Exact Middle rack! (Plank at 0.845)
-    4: 1.344, // Upper middle (Plank at 1.224)
-    5: 1.724  // Top rack (Plank at 1.604)
+    1: 0.202, // Bottom rack
+    2: 0.585, // Lower middle
+    3: 0.965, // Middle rack
+    4: 1.344, // Upper middle
+    5: 1.724  // Top rack
   };
 
   const levelY = rackLevels[rackNum] || 0.965;
@@ -1448,25 +2272,26 @@ function computeShelfSlotCoordinates(targetShelf, rackNum, bayNum, slotInBay, fa
   const shelfBaseY = targetShelf.three_pos[1];
   const shelfBaseZ = targetShelf.three_pos[2];
 
-  // X offset: For half shelf (1 bay: -0.36 to +0.36), for full shelf (Bay 1: -0.74 to -0.10, Bay 2: +0.12 to +0.76)
-  const bookWidth = 0.044; // 3.8cm book + 0.6cm gap
+  const bookWidth = 0.044;
+  const safeBay = targetShelf.is_half ? 1 : (bayNum === 2 ? 2 : 1);
+  const safeSlot = Math.max(1, Math.min(targetShelf.is_half ? 15 : 14, parseInt(slotInBay, 10) || 1));
+
   let offsetX = 0;
   if (targetShelf.is_half) {
-    offsetX = -0.36 + (slotInBay - 1) * bookWidth;
-  } else if (bayNum === 1) {
-    offsetX = -0.74 + (slotInBay - 1) * bookWidth;
+    offsetX = -0.34 + (safeSlot - 1) * bookWidth;
+  } else if (safeBay === 1) {
+    offsetX = -0.74 + (safeSlot - 1) * bookWidth;
   } else {
-    offsetX = 0.12 + (slotInBay - 1) * bookWidth;
+    offsetX = 0.12 + (safeSlot - 1) * bookWidth;
   }
 
-  // Z position: Both full shelves and half shelves have their center aligned at shelfBaseZ + 0.279
   const isBack = face === 'back';
   const centerZ = shelfBaseZ + 0.279;
   const zPos = isBack ? (centerZ - 0.140) : (centerZ + 0.140);
 
   return {
     position: new THREE.Vector3(shelfBaseX + offsetX, shelfBaseY + levelY, zPos),
-    rotation: new THREE.Euler(0, isBack ? Math.PI : 0, 0), // Front spine faces +Z (0), Back spine faces -Z (Math.PI)
+    rotation: new THREE.Euler(0, isBack ? Math.PI : 0, 0),
     face: face
   };
 }
@@ -1474,6 +2299,52 @@ function computeShelfSlotCoordinates(targetShelf, rackNum, bayNum, slotInBay, fa
 function findBookMesh(predicate) {
   if (!booksGroup || !booksGroup.children) return null;
   return booksGroup.children.find(predicate) || null;
+}
+
+function computeFloorStackCoordinates(stackIndex) {
+  const maxPerPile = 8;
+  const pileIndex = Math.floor(stackIndex / maxPerPile);
+  const level = stackIndex % maxPerPile;
+  const col = pileIndex % 3;
+  const depthRow = Math.floor(pileIndex / 3);
+
+  // Clean unobstructed Front-Right corner between Row 8 and Front Wall
+  const baseX = 5.38 + col * 0.36;
+  const baseZ = 6.26 - depthRow * 0.34;
+  const padTopY = 0.016;
+  const bookThickness = 0.038;
+  const yPos = padTopY + (bookThickness / 2) + level * 0.0386;
+
+  // Gentle natural hand-stacked offset
+  const jitterX = ((level % 2 === 0 ? 1 : -1) * 0.005);
+  const jitterZ = ((level % 3 === 1 ? -1 : 1) * 0.004);
+  const rotY = -0.40 + (((level * 7 + pileIndex * 3) % 5) - 2) * 0.05;
+
+  return {
+    pile: pileIndex + 1,
+    level: level + 1,
+    position: new THREE.Vector3(baseX + jitterX, yPos, baseZ + jitterZ),
+    rotation: new THREE.Euler(0, rotY, -Math.PI / 2, 'YXZ')
+  };
+}
+
+function disposeBooksGroupChildren() {
+  if (!booksGroup) return;
+  while (booksGroup.children.length > 0) {
+    const obj = booksGroup.children[0];
+    booksGroup.remove(obj);
+    if (obj.geometry) obj.geometry.dispose();
+    if (Array.isArray(obj.material)) {
+      obj.material.forEach(m => {
+        if (m.map) m.map.dispose();
+        m.dispose();
+      });
+    } else if (obj.material) {
+      if (obj.material.map) obj.material.map.dispose();
+      obj.material.dispose();
+    }
+  }
+  state.floorStackPadMesh = null;
 }
 
 function rebuildAll3DBooks() {
@@ -1485,151 +2356,527 @@ function rebuildAll3DBooks() {
     scene.add(booksGroup);
   }
 
-  // Clear existing books from 3D scene
-  while (booksGroup.children.length > 0) {
-    const obj = booksGroup.children[0];
-    booksGroup.remove(obj);
-    if (obj.geometry) obj.geometry.dispose();
-    if (Array.isArray(obj.material)) {
-      obj.material.forEach(m => m.dispose());
-    }
-  }
+  disposeBooksGroupChildren();
 
-  // Group books by category
+  // Group books by category (preserving unknown/unassigned category IDs too!)
   const booksByCategory = {};
-  state.categories.forEach(cat => {
-    booksByCategory[cat.id] = [];
-  });
-  state.books.forEach(book => {
-    const cat = book.category || 'novels';
+  (state.books || []).forEach(book => {
+    const cat = book.category || 'general';
     if (!booksByCategory[cat]) booksByCategory[cat] = [];
     booksByCategory[cat].push(book);
   });
 
-  // Rack filling order requested: Middle (3) -> Downwards (2, 1) -> Upwards (4, 5)
+  // Collect all visible (non-hidden) shelf faces grouped by assigned category ID
+  const catFacesMap = {};
+  (state.shelves || []).forEach(s => {
+    if (s.hidden) return;
+    const fCat = getShelfFaceCategory(s, 'front');
+    const bCat = getShelfFaceCategory(s, 'back');
+    if (fCat) {
+      if (!catFacesMap[fCat]) catFacesMap[fCat] = [];
+      catFacesMap[fCat].push({ shelf: s, face: 'front' });
+    }
+    if (bCat) {
+      if (!catFacesMap[bCat]) catFacesMap[bCat] = [];
+      catFacesMap[bCat].push({ shelf: s, face: 'back' });
+    }
+  });
+
   const rackFillOrder = [3, 2, 1, 4, 5];
   const slotsPerBay = 14;
+  const placedBookIds = new Set();
+  const globalOccupied = new Set();
 
-  // For each category, assign books to that category's shelves (supporting double-sided Front & Back)
-  state.categories.forEach(cat => {
-    // Find all shelf faces assigned to this category (supporting single or split front/back)
-    const catFaces = [];
-    state.shelves.forEach(s => {
-      if (getShelfFaceCategory(s, 'front') === cat.id) {
-        catFaces.push({ shelf: s, face: 'front' });
-      }
-      if (getShelfFaceCategory(s, 'back') === cat.id) {
-        catFaces.push({ shelf: s, face: 'back' });
-      }
-    });
+  // Pass 0: Place ALL explicitly moved / custom-assigned books FIRST (works even across categories or from Wall Shelf!)
+  (state.books || []).forEach(book => {
+    if (!book.customRack || !book.customShelf) return;
+    const customShelf = state.shelves.find(s => s.name === book.customShelf && !s.hidden);
+    if (!customShelf) return;
 
+    const face = book.customFace === 'back' ? 'back' : 'front';
+    const rackNum = Math.max(1, Math.min(5, parseInt(book.customRack, 10) || 3));
+    const bayNum = customShelf.is_half ? 1 : (parseInt(book.customBay, 10) === 2 ? 2 : 1);
+    const maxSlot = customShelf.is_half ? 15 : 14;
+    const slotInBay = Math.max(1, Math.min(maxSlot, parseInt(book.customSlot, 10) || 1));
+
+    globalOccupied.add(`${customShelf.name}_${face}_${rackNum}_${bayNum}_${slotInBay}`);
+
+    const coords = computeShelfSlotCoordinates(customShelf, rackNum, bayNum, slotInBay, face);
+    const slot = {
+      isFloorStack: false,
+      shelfName: customShelf.name,
+      row: customShelf.row,
+      shelfNumber: customShelf.shelf,
+      face: face,
+      faceName: face === 'back' ? (window.t ? window.t('opt_back') : 'Back') : (window.t ? window.t('opt_front') : 'Front'),
+      rack: rackNum,
+      rackName: getRackName(rackNum),
+      bay: bayNum,
+      bayName: bayNum === 2 ? 'Bay 2' : 'Bay 1',
+      slotInBay: slotInBay,
+      side: customShelf.side,
+      category: getCategoryDisplayName(book.category, true),
+      position: coords.position,
+      rotation: coords.rotation
+    };
+
+    const bookMesh = createBook3DMesh(book, slot);
+    booksGroup.add(bookMesh);
+    placedBookIds.add(book.id);
+  });
+
+  // Pass 1: Place remaining books whose category maps to visible shelf faces
+  Object.keys(booksByCategory).forEach(catId => {
+    const catFaces = catFacesMap[catId] || [];
     if (catFaces.length === 0) return;
 
-    const booksInCat = booksByCategory[cat.id] || [];
+    const booksInCat = booksByCategory[catId];
     let autoIndex = 0;
 
-    // Track occupied slots to prevent collisions: key = `${shelfName}_${face}_${rack}_${bay}_${slot}`
-    const occupied = new Set();
+    const totalCapacity = catFaces.reduce((sum, cf) => sum + 5 * (cf.shelf.is_half ? 1 : 2) * slotsPerBay, 0);
 
-    // 1. First pass: Reserve custom-placed books
     booksInCat.forEach(book => {
-      if (book.customRack) {
-        const face = book.customFace || 'front';
-        const shelfName = book.customShelf || catFaces[0].shelf.name;
-        const rack = parseInt(book.customRack) || 3;
-        const bay = parseInt(book.customBay) || 1;
-        const slot = parseInt(book.customSlot) || 1;
-        occupied.add(`${shelfName}_${face}_${rack}_${bay}_${slot}`);
-      }
-    });
+      if (placedBookIds.has(book.id)) return;
 
-    // 2. Second pass: Place all books
-    booksInCat.forEach((book) => {
       let targetFaceObj = catFaces[0];
       let rackNum = 3;
       let bayNum = 1;
       let slotInBay = 1;
-      let face = 'front';
+      let face = catFaces[0].face;
+      let canPlace = false;
 
-      if (book.customRack) {
-        // User customized position
-        face = book.customFace || 'front';
-        const customShelf = state.shelves.find(s => s.name === book.customShelf);
-        targetFaceObj = {
-          shelf: customShelf || catFaces[0].shelf,
-          face: face
-        };
-        rackNum = parseInt(book.customRack) || 3;
-        bayNum = parseInt(book.customBay) || 1;
-        slotInBay = parseInt(book.customSlot) || 1;
-      } else {
-        // Auto sequence: Distribute books evenly across all shelf faces (Front & Back),
-        // filling Middle Rack 3 first, then Lower 2, Bottom 1, Upper 4, Top 5
-        let found = false;
-        while (!found) {
-          const faceIdx = autoIndex % catFaces.length;
-          targetFaceObj = catFaces[faceIdx];
-          face = targetFaceObj.face;
-          const targetShelf = targetFaceObj.shelf;
+      let safetySteps = 0;
+      while (!canPlace && safetySteps < totalCapacity + 48) {
+        const faceIdx = autoIndex % catFaces.length;
+        targetFaceObj = catFaces[faceIdx];
+        face = targetFaceObj.face;
+        const targetShelf = targetFaceObj.shelf;
 
-          const slotPerFaceIndex = Math.floor(autoIndex / catFaces.length);
-          const rackStep = Math.floor(slotPerFaceIndex / (slotsPerBay * 2));
-          rackNum = rackFillOrder[rackStep % rackFillOrder.length];
-
-          const slotInRack = slotPerFaceIndex % (slotsPerBay * 2);
+        const slotPerFaceIndex = Math.floor(autoIndex / catFaces.length);
+        const rackStep = Math.floor(slotPerFaceIndex / (slotsPerBay * (targetShelf.is_half ? 1 : 2)));
+        if (rackStep < rackFillOrder.length) {
+          rackNum = rackFillOrder[rackStep];
+          const perRack = targetShelf.is_half ? slotsPerBay : slotsPerBay * 2;
+          const slotInRack = slotPerFaceIndex % perRack;
           bayNum = targetShelf.is_half ? 1 : (slotInRack < slotsPerBay ? 1 : 2);
           slotInBay = (slotInRack % slotsPerBay) + 1;
 
           const key = `${targetShelf.name}_${face}_${rackNum}_${bayNum}_${slotInBay}`;
-          if (!occupied.has(key)) {
-            occupied.add(key);
-            found = true;
+          if (!globalOccupied.has(key)) {
+            globalOccupied.add(key);
+            canPlace = true;
           }
-          autoIndex++;
         }
+        autoIndex++;
+        safetySteps++;
       }
+
+      if (!canPlace) return; // Spill over cleanly to corner floor stack if completely full
 
       const targetShelf = targetFaceObj.shelf;
       const coords = computeShelfSlotCoordinates(targetShelf, rackNum, bayNum, slotInBay, face);
 
       const slot = {
+        isFloorStack: false,
         shelfName: targetShelf.name,
         row: targetShelf.row,
         shelfNumber: targetShelf.shelf,
         face: face,
-        faceName: face === 'front' ? 'മുൻവശം (Front)' : 'പിൻവശം (Back)',
+        faceName: face === 'back' ? (window.t ? window.t('opt_back') : 'Back') : (window.t ? window.t('opt_front') : 'Front'),
         rack: rackNum,
         rackName: getRackName(rackNum),
-        bay: bayNum,
-        bayName: bayNum === 1 ? 'ഇടതുഭാഗം (Bay 1)' : 'വലതുഭാഗം (Bay 2)',
+        bay: targetShelf.is_half ? 1 : bayNum,
+        bayName: (targetShelf.is_half || bayNum === 1) ? 'Bay 1' : 'Bay 2',
         slotInBay: slotInBay,
         side: targetShelf.side,
-        category: cat.name,
+        category: getCategoryDisplayName(book.category, true),
         position: coords.position,
         rotation: coords.rotation
       };
 
       const bookMesh = createBook3DMesh(book, slot);
       booksGroup.add(bookMesh);
+      placedBookIds.add(book.id);
     });
   });
 
-  console.log(`Placed ${booksGroup.children.length} books in double-sided shelves (Middle rack first)!`);
+  // 2. Place any uncategorized / unassigned books neatly upright on the Wall-Mounted Shelf!
+  const unassignedBooks = (state.books || []).filter(b => !placedBookIds.has(b.id));
+  if (unassignedBooks.length > 0) {
+    unassignedBooks.forEach((book, idx) => {
+      const wsCoords = computeWallShelfSlotCoordinates(idx);
+      const slot = {
+        isFloorStack: false,
+        isWallShelf: true,
+        tier: wsCoords.tierNum,
+        shelfName: 'WALL_MOUNTED_UNCAT_SHELF',
+        row: 9,
+        shelfNumber: 1,
+        face: 'front',
+        faceName: 'Wall Shelf',
+        rack: wsCoords.tierNum,
+        rackName: `Tier ${wsCoords.tierNum}`,
+        bay: 1,
+        bayName: 'Wall Shelf',
+        slotInBay: wsCoords.slotInTier,
+        side: 'right',
+        category: getCategoryDisplayName(book.category, true),
+        position: wsCoords.position,
+        rotation: wsCoords.rotation
+      };
+      const bookMesh = createBook3DMesh(book, slot);
+      booksGroup.add(bookMesh);
+    });
+  }
+
+  console.log(`Placed ${placedBookIds.size} books on library shelves, ${unassignedBooks.length} unassigned books on Right Wall-Mounted Shelf.`);
+}
+
+/**
+ * Returns X coordinate of the Right Wall's inner room-facing surface
+ */
+function getRightInnerWallX() {
+  const distX = (state.roomArchitecture && state.roomArchitecture.wallDistance) || 0.80;
+  return (6.642 + distX) - 0.080;
+}
+
+/**
+ * Keeps Wall-Mounted Uncategorized Shelf attached flush to the Right Wall
+ */
+function syncWallMountedShelfPosition() {
+  if (!state.wallMountedShelfGroup) return false;
+  const targetX = getRightInnerWallX();
+  if (Math.abs(state.wallMountedShelfGroup.position.x - targetX) > 0.0005) {
+    state.wallMountedShelfGroup.position.x = targetX;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Builds an architectural 3-tier Wall-Mounted Floating Bracket Shelf on the Front-Right Wall
+ * cleanly holding all books without an assigned category shelf!
+ */
+function buildWallMountedUncatShelf() {
+  if (!scene) return;
+  const existing = scene.getObjectByName('WallMountedUncatShelf');
+  if (existing) {
+    scene.remove(existing);
+  }
+
+  const group = new THREE.Group();
+  group.name = 'WallMountedUncatShelf';
+  const wallX = getRightInnerWallX();
+  // Position on Right Wall between Row 8 (ends Z=4.66) and Front Wall (Z=7.33)
+  group.position.set(wallX, 0, 6.08);
+
+  const woodMat = (state.materialTargets.wood && state.materialTargets.wood[0])
+    || new THREE.MeshStandardMaterial({ color: 0xa66f3e, roughness: 0.28, metalness: 0.08 });
+  const steelMat = (state.materialTargets.steel && state.materialTargets.steel[0])
+    || new THREE.MeshStandardMaterial({ color: 0x6b7280, roughness: 0.4, metalness: 0.45 });
+
+  const shelfLenZ = 1.56;
+  const shelfDepthX = 0.24;
+  const tierYs = [1.02, 1.37, 1.72];
+
+  // Vertical slim wall mounting rails (anchored flush against Right Wall X=0 local)
+  [-0.58, 0.58].forEach(zPos => {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.02, 1.06, 0.036), steelMat);
+    rail.position.set(-0.01, 1.44, zPos);
+    rail.castShadow = true;
+    rail.receiveShadow = true;
+    group.add(rail);
+  });
+
+  // Top decorative teak frieze & category plate
+  const topTrim = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.11, shelfLenZ), woodMat);
+  topTrim.position.set(-0.02, 1.98, 0);
+  topTrim.castShadow = true;
+  group.add(topTrim);
+
+  // White crisp category label on the wall-mounted shelf facing into the room (-X)
+  const plateCanvas = document.createElement('canvas');
+  plateCanvas.width = 768;
+  plateCanvas.height = 192;
+  const pCtx = plateCanvas.getContext('2d');
+  pCtx.fillStyle = '#ffffff';
+  pCtx.fillRect(0, 0, 768, 192);
+  pCtx.strokeStyle = '#cbd5e1';
+  pCtx.lineWidth = 6;
+  pCtx.strokeRect(4, 4, 760, 184);
+  pCtx.textAlign = 'center';
+  pCtx.textBaseline = 'middle';
+  pCtx.fillStyle = '#0f172a';
+  pCtx.font = '800 54px "Manrope", sans-serif';
+  pCtx.fillText('GENERAL & UNASSIGNED', 384, 68);
+  pCtx.fillStyle = '#475569';
+  pCtx.font = '600 40px "Noto Sans Malayalam", sans-serif';
+  pCtx.fillText('കാറ്റഗറി ഇല്ലാത്ത ബുക്കുകൾ', 384, 132);
+
+  const plateTex = new THREE.CanvasTexture(plateCanvas);
+  plateTex.encoding = THREE.sRGBEncoding;
+  const plateMat = new THREE.MeshStandardMaterial({ map: plateTex, roughness: 0.35, metalness: 0.0 });
+  const plateMesh = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.085, 0.40), plateMat);
+  plateMesh.position.set(-0.042, 1.98, 0);
+  group.add(plateMesh);
+
+  // 3 Wooden Planks + Steel Side End-Stops + Wall Brackets per tier
+  tierYs.forEach(ty => {
+    const plank = new THREE.Mesh(new THREE.BoxGeometry(shelfDepthX, 0.028, shelfLenZ), woodMat);
+    plank.position.set(-shelfDepthX / 2, ty, 0);
+    plank.castShadow = true;
+    plank.receiveShadow = true;
+    group.add(plank);
+
+    // Sleek steel end-stops so books sit cleanly framed at both ends
+    [-shelfLenZ / 2 + 0.014, shelfLenZ / 2 - 0.014].forEach(ez => {
+      const stop = new THREE.Mesh(new THREE.BoxGeometry(shelfDepthX - 0.02, 0.14, 0.014), steelMat);
+      stop.position.set(-shelfDepthX / 2, ty + 0.08, ez);
+      stop.castShadow = true;
+      group.add(stop);
+    });
+
+    // Under-plank triangular / L wall brackets anchored flush to Right Wall
+    [-0.58, 0.58].forEach(bz => {
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(shelfDepthX - 0.03, 0.018, 0.026), steelMat);
+      arm.position.set(-(shelfDepthX - 0.03) / 2 - 0.01, ty - 0.022, bz);
+      arm.castShadow = true;
+      group.add(arm);
+
+      const brace = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.10, 0.024), steelMat);
+      brace.position.set(-0.012, ty - 0.065, bz);
+      group.add(brace);
+    });
+  });
+
+  scene.add(group);
+  state.wallMountedShelfGroup = group;
+}
+
+/**
+ * Computes standing coordinates for unassigned books on the 3-tier Right Wall Shelf.
+ * Books stand upright with spines (-X) facing neatly into the room!
+ */
+function computeWallShelfSlotCoordinates(idx) {
+  // Middle tier (Tier 2: 1.37) first, then Lower (Tier 1: 1.02), then Upper (Tier 3: 1.72)
+  const tierOrder = [
+    { tierNum: 2, yPlank: 1.37 },
+    { tierNum: 1, yPlank: 1.02 },
+    { tierNum: 3, yPlank: 1.72 }
+  ];
+  const slotsPerTier = 30;
+  const tierIdx = Math.floor(idx / slotsPerTier) % tierOrder.length;
+  const slotInTier = idx % slotsPerTier;
+  const tier = tierOrder[tierIdx];
+
+  const innerWallX = getRightInnerWallX();
+  // Book thickness along Z is 0.038 + 0.006 gap = 0.044; depth along X is 0.18 inside 0.24 plank
+  const xPos = innerWallX - 0.115;
+  const yPos = tier.yPlank + 0.014 + 0.12; // plank top + half of 0.24m book height
+  const zPos = 6.08 - 0.64 + slotInTier * 0.044;
+
+  return {
+    tierNum: tier.tierNum,
+    slotInTier: slotInTier + 1,
+    position: new THREE.Vector3(xPos, yPos, zPos),
+    // Rotate +Z spine by -PI/2 around Y so every spine faces -X (straight out into the room!)
+    rotation: new THREE.Euler(0, -Math.PI / 2, 0)
+  };
 }
 
 // ==========================================================================
 // Camera Flight Walkthrough & Book Lift Animation
 // ==========================================================================
 /**
- * Smoothly flies camera from door/current position, down the central corridor,
- * turns into the row, focuses right in front of the book,
- * and makes the book glide forward and rotate to face the user!
+ * Builds inflated 2D axis-aligned shelf obstacle rectangles (x, z) from all visible shelves.
+ */
+function getShelfObstacles2D(padX = 0.16, padZ = 0.14) {
+  const obs = [];
+  (state.shelves || []).forEach(s => {
+    if (s.hidden || !s.three_pos) return;
+    const hw = (s.is_half ? 0.493 : 0.942) + padX;
+    const cx = s.three_pos[0];
+    const zMin = s.three_pos[2] - 0.031 - padZ;
+    const zMax = s.three_pos[2] + 0.589 + padZ;
+    obs.push({ minX: cx - hw, maxX: cx + hw, minZ: zMin, maxZ: zMax });
+  });
+  return obs;
+}
+
+function isPointBlocked2D(x, z, obs) {
+  for (let i = 0; i < obs.length; i++) {
+    const b = obs[i];
+    if (x > b.minX && x < b.maxX && z > b.minZ && z < b.maxZ) return true;
+  }
+  return false;
+}
+
+function segmentIntersectsBox2D(x1, z1, x2, z2, b) {
+  let t0 = 0.0;
+  let t1 = 1.0;
+  const dx = x2 - x1;
+  const dz = z2 - z1;
+  const checks = [
+    [-dx, x1 - b.minX],
+    [dx, b.maxX - x1],
+    [-dz, z1 - b.minZ],
+    [dz, b.maxZ - z1]
+  ];
+  for (let i = 0; i < 4; i++) {
+    const p = checks[i][0];
+    const q = checks[i][1];
+    if (Math.abs(p) < 1e-8) {
+      if (q <= 0) return false;
+    } else {
+      const r = q / p;
+      if (p < 0) {
+        if (r > t1) return false;
+        if (r > t0) t0 = r;
+      } else {
+        if (r < t0) return false;
+        if (r < t1) t1 = r;
+      }
+    }
+  }
+  return t0 < t1;
+}
+
+function hasClearPath2D(x1, z1, x2, z2, obs) {
+  for (let i = 0; i < obs.length; i++) {
+    if (segmentIntersectsBox2D(x1, z1, x2, z2, obs[i])) return false;
+  }
+  return true;
+}
+
+/**
+ * Context-aware shortest walkable path around shelf rows from ANY current camera position
+ * (manual walk, another book, floor stack, or aisle) to finalCamPos.
+ */
+function computeSmartCameraWaypoints(startX, startZ, startY, endX, endZ, endY) {
+  const obs = getShelfObstacles2D(0.15, 0.13);
+  if (hasClearPath2D(startX, startZ, endX, endZ, obs)) {
+    return [{ x: endX, y: endY, z: endZ }];
+  }
+
+  const aisleZs = [-6.95, -5.34, -3.85, -2.36, -0.87, 0.62, 2.11, 3.60, 5.09, 6.62];
+  const corridorXs = [0, -2.25, 2.25, -4.75, 4.75];
+  const findNearestOpenZ = (x, z) => {
+    let bestZ = aisleZs[0];
+    let bestD = Infinity;
+    aisleZs.forEach(az => {
+      if (!isPointBlocked2D(x, az, obs)) {
+        const d = Math.abs(az - z);
+        if (d < bestD) { bestD = d; bestZ = az; }
+      }
+    });
+    return bestZ;
+  };
+
+  const nodes = [];
+  const addNode = (x, z) => {
+    for (let i = 0; i < nodes.length; i++) {
+      if (Math.hypot(nodes[i].x - x, nodes[i].z - z) < 0.08) return i;
+    }
+    nodes.push({ x, z });
+    return nodes.length - 1;
+  };
+
+  const startIdx = addNode(startX, startZ);
+  const endIdx = addNode(endX, endZ);
+
+  // Add start & end local aisle exits + central spine intersections
+  const startAisleZ = findNearestOpenZ(startX, startZ);
+  const endAisleZ = findNearestOpenZ(endX, endZ);
+  addNode(startX, startAisleZ);
+  addNode(endX, endAisleZ);
+  addNode(0, startAisleZ);
+  addNode(0, endAisleZ);
+  addNode(0, startZ);
+  addNode(0, endZ);
+
+  aisleZs.forEach(az => {
+    corridorXs.forEach(cx => {
+      if (!isPointBlocked2D(cx, az, obs)) addNode(cx, az);
+    });
+  });
+
+  // Relaxed exit obstacle check ONLY for direct boundary edges touching start/end
+  const edgeObs = getShelfObstacles2D(0.08, 0.08);
+  const n = nodes.length;
+  const dist = new Array(n).fill(Infinity);
+  const prev = new Array(n).fill(-1);
+  const visited = new Array(n).fill(false);
+  dist[startIdx] = 0;
+
+  for (let step = 0; step < n; step++) {
+    let u = -1;
+    let minD = Infinity;
+    for (let i = 0; i < n; i++) {
+      if (!visited[i] && dist[i] < minD) {
+        minD = dist[i];
+        u = i;
+      }
+    }
+    if (u === -1 || u === endIdx) break;
+    visited[u] = true;
+
+    for (let v = 0; v < n; v++) {
+      if (visited[v] || u === v) continue;
+      const d = Math.hypot(nodes[u].x - nodes[v].x, nodes[u].z - nodes[v].z);
+      const isEndpoint = u === startIdx || u === endIdx || v === startIdx || v === endIdx;
+      const checkObs = isEndpoint ? edgeObs : obs;
+      if (hasClearPath2D(nodes[u].x, nodes[u].z, nodes[v].x, nodes[v].z, checkObs)) {
+        if (dist[u] + d < dist[v]) {
+          dist[v] = dist[u] + d;
+          prev[v] = u;
+        }
+      }
+    }
+  }
+
+  // Fallback corridor route if completely boxed in
+  if (prev[endIdx] === -1) {
+    return [
+      { x: 0, y: 1.55, z: startAisleZ },
+      { x: 0, y: 1.55, z: endZ },
+      { x: endX, y: endY, z: endZ }
+    ];
+  }
+
+  const rawPath = [];
+  for (let at = endIdx; at !== -1; at = prev[at]) rawPath.unshift(nodes[at]);
+
+  // String-pulling greedy shortcut pass so corners stay crisp with zero zigzags
+  const cleanPts = [];
+  let cursor = 0;
+  while (cursor < rawPath.length - 1) {
+    let nextIdx = cursor + 1;
+    for (let probe = rawPath.length - 1; probe > cursor + 1; probe--) {
+      if (hasClearPath2D(rawPath[cursor].x, rawPath[cursor].z, rawPath[probe].x, rawPath[probe].z, obs)) {
+        nextIdx = probe;
+        break;
+      }
+    }
+    const pt = rawPath[nextIdx];
+    const isFinal = nextIdx === rawPath.length - 1;
+    cleanPts.push({
+      x: pt.x,
+      y: isFinal ? endY : 1.52,
+      z: pt.z
+    });
+    cursor = nextIdx;
+  }
+  return cleanPts.length > 0 ? cleanPts : [{ x: endX, y: endY, z: endZ }];
+}
+
+/**
+ * Context-aware animated camera flight from current position to any book (shelf OR floor stack),
+ * routing smoothly around shelf rows and lifting the book out cleanly!
  */
 function focusOnBook(bookMesh) {
   if (state.isNavigating) return;
   state.isNavigating = true;
 
-  // If a book was previously inspected, put it back first
   if (state.focusedBookMesh && state.focusedBookMesh !== bookMesh) {
     putBackBook(false);
   }
@@ -1638,45 +2885,64 @@ function focusOnBook(bookMesh) {
   const bookData = bookMesh.userData.book;
   const slotData = bookMesh.userData.slot;
 
-  // Show status banner
   const banner = document.getElementById('nav-banner');
   const navTitle = document.getElementById('nav-target-title');
   const navCoords = document.getElementById('nav-target-coords');
-  const isBack = slotData.face === 'back' || (bookMesh.rotation && Math.abs(bookMesh.rotation.y) > 1.5);
-  const faceMalayalam = isBack ? 'പിൻവശം (Back Face)' : 'മുൻവശം (Front Face)';
+  const isWallShelf = Boolean(slotData && slotData.isWallShelf);
+  const isFloorStack = Boolean(slotData && slotData.isFloorStack);
+  const isBack = !isWallShelf && !isFloorStack && (slotData.face === 'back' || (bookMesh.rotation && Math.abs(bookMesh.rotation.y) > 1.5));
+
+  const sideText = slotData.side === 'left'
+    ? (window.t ? window.t('wing_left_short') : 'Left')
+    : (window.t ? window.t('wing_right_short') : 'Right');
+  const faceText = isBack
+    ? (window.t ? window.t('opt_back') : 'Back')
+    : (window.t ? window.t('opt_front') : 'Front');
+  const movingSuffix = window.t ? window.t('moving_to_suffix') : '...';
 
   navTitle.textContent = `${bookData.title}`;
-  navCoords.textContent = `${slotData.side === 'left' ? 'ഇടതുഭാഗം' : 'വലതുഭാഗം'} • Row ${slotData.row} • ${faceMalayalam} • ${slotData.rackName} ലേക്ക് ക്യാമറ നീങ്ങുന്നു...`;
-  banner.style.display = 'flex';
+  if (isWallShelf) {
+    const wsLbl = window.t ? window.t('wall_shelf_short') : 'Wall Shelf';
+    const tierLbl = window.t ? window.t('tier_prefix') : 'Tier';
+    navCoords.textContent = `${wsLbl} • ${tierLbl} ${slotData.tier || slotData.rack} • Slot ${slotData.slotInBay} ${movingSuffix}`;
+  } else if (isFloorStack) {
+    const stackLbl = window.t ? window.t('floor_stack_short') : 'Corner Floor Stack';
+    navCoords.textContent = `${stackLbl} • Pile ${slotData.stackPile} • Level ${slotData.stackLevel} ${movingSuffix}`;
+  } else {
+    navCoords.textContent = `${sideText} • Row ${slotData.row} • ${faceText} • ${slotData.rackName} ${movingSuffix}`;
+  }
+  if (banner) banner.style.display = 'flex';
 
-  // Target book world position
   const targetPos = bookMesh.userData.originalPosition.clone();
 
-  // Rack level eye-height adjustment according to user's specification:
-  // "താഴത്താണെങ്കിൽ താഴോട്ട് പോകണം, മേലോട്ടാണെങ്കിൽ മേലോട്ട് പൊങ്ങണം, നടുവിലാണെങ്കിൽ അവിടെ തന്നെ നിൽക്കണം"
-  let camY = 1.05; // Standard eye-level for middle rack (Rack 3)
-  const rNum = slotData.rack || 3;
-  if (rNum <= 1) {
-    camY = 0.42; // Low angle looking at bottom rack
-  } else if (rNum === 2) {
-    camY = 0.72; // Lower middle rack
-  } else if (rNum === 3) {
-    camY = 1.05; // Middle rack
-  } else if (rNum === 4) {
-    camY = 1.42; // Upper middle rack
-  } else if (rNum >= 5) {
-    camY = 1.78; // Top rack elevated view
+  let camY = 1.05;
+  if (isWallShelf) {
+    camY = THREE.MathUtils.clamp(targetPos.y + 0.04, 0.85, 1.95);
+  } else if (isFloorStack) {
+    camY = Math.max(0.84, targetPos.y + 0.56);
+  } else {
+    const rNum = slotData.rack || 3;
+    if (rNum <= 1) camY = 0.42;
+    else if (rNum === 2) camY = 0.72;
+    else if (rNum === 3) camY = 1.05;
+    else if (rNum === 4) camY = 1.42;
+    else if (rNum >= 5) camY = 1.78;
   }
 
-  // Clean walkway Z coordinates:
-  // Front face walkway is at targetPos.z + 0.85 (south aisle)
-  // Back face walkway is at targetPos.z - 0.85 (north aisle behind shelf row)
-  const walkwayZ = isBack ? (targetPos.z - 0.85) : (targetPos.z + 0.85);
-  const finalCamPos = new THREE.Vector3(targetPos.x, camY, walkwayZ);
+  let finalCamPos;
+  if (isWallShelf) {
+    // Stand comfortably in Front-Right open bay facing +X toward the Wall-Mounted Shelf
+    finalCamPos = new THREE.Vector3(targetPos.x - 0.92, camY, targetPos.z);
+  } else if (isFloorStack) {
+    finalCamPos = new THREE.Vector3(Math.max(4.45, targetPos.x - 0.75), camY, Math.min(6.90, targetPos.z + 0.68));
+  } else {
+    const walkwayZ = isBack ? (targetPos.z - 0.85) : (targetPos.z + 0.85);
+    finalCamPos = new THREE.Vector3(targetPos.x, camY, walkwayZ);
+  }
   const lookAtTarget = targetPos.clone();
 
-  // Disable controls during flight
   controls.enabled = false;
+  state.isOverviewMode = false;
 
   const tl = gsap.timeline({
     onComplete: () => {
@@ -1684,13 +2950,10 @@ function focusOnBook(bookMesh) {
       if (banner) banner.style.display = 'none';
       controls.enabled = true;
       controls.target.copy(lookAtTarget);
-
-      // Trigger Book Lift & Rotation Interaction from its shelf face!
       animateBookLift(bookMesh);
     }
   });
 
-  // If outside entrance, open door smoothly and hide entrance overlay
   const isOutside = camera.position.z > 7.4;
   if (isOutside) {
     document.body.classList.remove('at-entrance');
@@ -1705,102 +2968,98 @@ function focusOnBook(bookMesh) {
       tl.call(() => sfx.playDoorCreak(), null, 0.25);
       tl.to(doorHingePivot.rotation, {
         y: -Math.PI * 0.48,
-        duration: 1.2,
+        duration: 1.0,
         ease: 'power2.inOut'
       }, 0.25);
       isDoorOpen = true;
       updateDoorButtonUI();
     }
+    tl.to(camera.position, {
+      x: 0, y: 1.60, z: 6.75,
+      duration: 0.75,
+      ease: 'power2.inOut',
+      onUpdate: () => controls.update()
+    }, 0.45);
+    tl.to(controls.target, {
+      x: 0, y: 1.40, z: 4.5,
+      duration: 0.75,
+      ease: 'power2.out',
+      onUpdate: () => controls.update()
+    }, 0.45);
   }
 
   if (state.cameraMode === 'free') {
-    // Mode 2: Free Flight (Direct smooth bezier transition)
     tl.to(camera.position, {
       x: finalCamPos.x,
       y: finalCamPos.y,
       z: finalCamPos.z,
-      duration: 1.8,
+      duration: 1.5,
       ease: 'power2.inOut',
       onUpdate: () => controls.update()
-    }, isOutside ? 0.6 : 0);
+    }, isOutside ? '>0' : 0);
 
     tl.to(controls.target, {
       x: lookAtTarget.x,
       y: lookAtTarget.y,
       z: lookAtTarget.z,
-      duration: 1.8,
+      duration: 1.5,
       ease: 'power2.inOut',
       onUpdate: () => controls.update()
-    }, isOutside ? 0.6 : 0);
+    }, '<');
   } else {
-    // Mode 1 (Default): Systematic Walkway
-    // Step 0: If already deep inside an aisle (|X| > 0.55), smoothly reverse along that aisle back to central corridor (X = 0)
-    if (Math.abs(camera.position.x) > 0.55) {
+    const startX = isOutside ? 0 : camera.position.x;
+    const startZ = isOutside ? 6.75 : camera.position.z;
+    const startY = isOutside ? 1.60 : camera.position.y;
+    const waypoints = computeSmartCameraWaypoints(startX, startZ, startY, finalCamPos.x, finalCamPos.z, finalCamPos.y);
+
+    let prevX = startX;
+    let prevZ = startZ;
+
+    waypoints.forEach((wp, idx) => {
+      const segDist = Math.hypot(wp.x - prevX, wp.z - prevZ);
+      const isFinal = idx === waypoints.length - 1;
+      const segDur = Math.max(0.38, Math.min(1.15, segDist * 0.24 + (isFinal ? 0.22 : 0)));
+
+      // Look ahead in walking direction for turns, smoothly turn head onto the book on final approach
+      let lookX = lookAtTarget.x;
+      let lookY = lookAtTarget.y;
+      let lookZ = lookAtTarget.z;
+      if (!isFinal) {
+        const dirLen = Math.max(0.01, segDist);
+        lookX = wp.x + ((wp.x - prevX) / dirLen) * 1.4;
+        lookY = 1.42;
+        lookZ = wp.z + ((wp.z - prevZ) / dirLen) * 1.4;
+      }
+
+      const posLabel = `wp_${idx}`;
+      const easeType = waypoints.length === 1 ? 'power2.inOut' : (isFinal ? 'power2.out' : (idx === 0 ? 'power2.in' : 'none'));
+
       tl.to(camera.position, {
-        x: 0,
-        y: 1.55,
-        duration: 0.75,
-        ease: 'power2.inOut',
+        x: wp.x,
+        y: wp.y,
+        z: wp.z,
+        duration: segDur,
+        ease: easeType,
         onUpdate: () => controls.update()
-      });
+      }, (idx === 0 && isOutside) ? '>0' : (idx === 0 ? 0 : '>'));
+
       tl.to(controls.target, {
-        x: 0,
-        y: 1.35,
-        z: camera.position.z,
-        duration: 0.5,
+        x: lookX,
+        y: lookY,
+        z: lookZ,
+        duration: Math.max(0.32, segDur * 0.9),
         ease: 'power2.out',
         onUpdate: () => controls.update()
-      }, '-=0.5');
-    }
+      }, '<');
 
-    // Step 1: Fly strictly down the central corridor (strictly X = 0) to the exact shelf row walkway Z
-    const travelDistZ = Math.abs(camera.position.z - walkwayZ);
-    const corridorDuration = Math.max(0.6, Math.min(1.2, travelDistZ * 0.22));
-    const lookAheadZ = walkwayZ + (walkwayZ < camera.position.z ? -1.5 : 1.5);
-
-    tl.to(camera.position, {
-      x: 0,
-      y: 1.55,
-      z: walkwayZ,
-      duration: corridorDuration,
-      ease: 'power2.inOut',
-      onUpdate: () => controls.update()
-    });
-    tl.to(controls.target, {
-      x: 0,
-      y: 1.35,
-      z: lookAheadZ,
-      duration: corridorDuration * 0.8,
-      ease: 'power2.out',
-      onUpdate: () => controls.update()
-    }, 0);
-
-    // Step 2: Clean 90-degree orthogonal turn - lock directly onto the book (Zero intermediate targets, zero unwanted spin!)
-    tl.to(controls.target, {
-      x: lookAtTarget.x,
-      y: lookAtTarget.y,
-      z: lookAtTarget.z,
-      duration: 0.55,
-      ease: 'power2.inOut',
-      onUpdate: () => controls.update()
-    });
-
-    // Step 3: Walk down the aisle directly in front of the book slot, adjusting camera eye height
-    const aisleWalkDuration = Math.max(0.6, Math.min(1.1, Math.abs(targetPos.x) * 0.28));
-    tl.to(camera.position, {
-      x: finalCamPos.x,
-      y: finalCamPos.y,
-      z: finalCamPos.z,
-      duration: aisleWalkDuration,
-      ease: 'power2.out',
-      onUpdate: () => controls.update()
+      prevX = wp.x;
+      prevZ = wp.z;
     });
   }
 }
 
 /**
- * Lifts book out of the shelf row, brings it forward from between its neighbors,
- * and rotates it to face directly at the user!
+ * Lifts book out of the shelf row OR off the floor stack and rotates to face user!
  */
 function animateBookLift(bookMesh) {
   state.focusedBookMesh = bookMesh;
@@ -1808,109 +3067,202 @@ function animateBookLift(bookMesh) {
 
   const originalPos = bookMesh.userData.originalPosition.clone();
   const originalRot = bookMesh.userData.originalRotation.clone();
-  const isBack = bookMesh.userData.slot.face === 'back' || Math.abs(originalRot.y) > 1.5;
+  const isFloor = Boolean(bookMesh.userData.slot && bookMesh.userData.slot.isFloorStack);
+  const isWallShelf = Boolean(bookMesh.userData.slot && bookMesh.userData.slot.isWallShelf);
+  const isBack = !isFloor && !isWallShelf && ((bookMesh.userData.slot && bookMesh.userData.slot.face === 'back') || Math.abs(originalRot.y) > 1.5);
   const zSign = isBack ? -1 : +1;
 
-  // Position book directly in front of camera
   const cameraDir = new THREE.Vector3();
   camera.getWorldDirection(cameraDir);
 
   const floatPos = camera.position.clone().add(cameraDir.clone().multiplyScalar(0.62));
-  floatPos.y -= 0.04; // comfortable eye-level reading angle
+  floatPos.y -= 0.04;
 
-  // Animate book:
-  // Step 1: Slide forward out of shelf face into aisle (zSign * 0.16m)
-  // Step 2: Elevate upward (+Y by 0.14m)
-  // Step 3: Glide forward to camera lens and rotate to 3D reading view!
-  gsap.timeline()
-    .to(bookMesh.position, {
-      z: originalPos.z + zSign * 0.16, // slide forward from front or back face into aisle
-      duration: 0.35,
-      ease: 'power2.out'
-    })
-    .to(bookMesh.position, {
-      y: originalPos.y + 0.14, // elevate upwards
-      duration: 0.35,
-      ease: 'back.out(1.4)'
-    }, '-=0.1')
-    .to(bookMesh.position, {
-      x: floatPos.x,
-      y: floatPos.y,
-      z: floatPos.z,
-      duration: 0.75,
-      ease: 'power3.out'
-    }, '-=0.1')
-    .to(bookMesh.rotation, {
-      x: 0.05,
-      y: camera.rotation.y + (isBack ? -0.55 : 0.55), // 3D perspective angle showing Cover & Spine
-      z: 0.03,
-      duration: 0.75,
-      ease: 'power3.out'
-    }, '-=0.75');
+  bookMesh.rotation.order = 'XYZ';
 
-  // Show detailed inspect card
+  if (isWallShelf) {
+    gsap.timeline()
+      .to(bookMesh.position, {
+        x: originalPos.x - 0.16, // slide straight inward off Right Wall shelf into room
+        duration: 0.35,
+        ease: 'power2.out'
+      })
+      .to(bookMesh.position, {
+        y: originalPos.y + 0.10,
+        duration: 0.32,
+        ease: 'back.out(1.4)'
+      }, '-=0.1')
+      .to(bookMesh.position, {
+        x: floatPos.x,
+        y: floatPos.y,
+        z: floatPos.z,
+        duration: 0.72,
+        ease: 'power3.out'
+      }, '-=0.1')
+      .to(bookMesh.rotation, {
+        x: 0.05,
+        y: camera.rotation.y + 0.55,
+        z: 0.02,
+        duration: 0.72,
+        ease: 'power3.out'
+      }, '-=0.72');
+  } else if (isFloor) {
+    gsap.timeline()
+      .to(bookMesh.position, {
+        y: originalPos.y + 0.18,
+        duration: 0.35,
+        ease: 'power2.out'
+      })
+      .to(bookMesh.position, {
+        x: floatPos.x,
+        y: floatPos.y,
+        z: floatPos.z,
+        duration: 0.72,
+        ease: 'power3.out'
+      })
+      .to(bookMesh.rotation, {
+        x: 0.06,
+        y: camera.rotation.y + 0.55,
+        z: 0.02,
+        duration: 0.72,
+        ease: 'power3.out'
+      }, '<');
+  } else {
+    gsap.timeline()
+      .to(bookMesh.position, {
+        z: originalPos.z + zSign * 0.16,
+        duration: 0.35,
+        ease: 'power2.out'
+      })
+      .to(bookMesh.position, {
+        y: originalPos.y + 0.14,
+        duration: 0.35,
+        ease: 'back.out(1.4)'
+      }, '-=0.1')
+      .to(bookMesh.position, {
+        x: floatPos.x,
+        y: floatPos.y,
+        z: floatPos.z,
+        duration: 0.75,
+        ease: 'power3.out'
+      }, '-=0.1')
+      .to(bookMesh.rotation, {
+        x: 0.05,
+        y: camera.rotation.y + (isBack ? -0.55 : 0.55),
+        z: 0.03,
+        duration: 0.75,
+        ease: 'power3.out'
+      }, '-=0.75');
+  }
+
   showBookInspectCard(bookMesh.userData.book, bookMesh.userData.slot);
 }
 
 /**
- * Returns the currently focused book smoothly back into its shelf slot between other books
+ * Returns the currently focused book smoothly back into its shelf slot OR floor pile
  */
-function putBackBook(resetCamera = true) {
+function putBackBook(keepStandingNear = true) {
   if (!state.focusedBookMesh) return;
 
   const bookMesh = state.focusedBookMesh;
   const originalPos = bookMesh.userData.originalPosition;
   const originalRot = bookMesh.userData.originalRotation;
-  const isBack = bookMesh.userData.slot.face === 'back' || Math.abs(originalRot.y) > 1.5;
+  const isFloor = Boolean(bookMesh.userData.slot && bookMesh.userData.slot.isFloorStack);
+  const isWallShelf = Boolean(bookMesh.userData.slot && bookMesh.userData.slot.isWallShelf);
+  const isBack = !isFloor && !isWallShelf && ((bookMesh.userData.slot && bookMesh.userData.slot.face === 'back') || Math.abs(originalRot.y) > 1.5);
   const zSign = isBack ? -1 : +1;
 
   sfx.playSlide();
 
-  gsap.timeline({
-    onComplete: () => {
-      state.focusedBookMesh = null;
-      hideBookInspectCard();
-    }
-  })
-    .to(bookMesh.position, {
-      x: originalPos.x,
-      y: originalPos.y + 0.14,
-      z: originalPos.z + zSign * 0.16, // position directly above its gap
-      duration: 0.65,
-      ease: 'power2.inOut'
-    })
-    .to(bookMesh.rotation, {
-      x: originalRot.x,
-      y: originalRot.y,
-      z: originalRot.z,
-      duration: 0.65,
-      ease: 'power2.inOut'
-    }, '-=0.65')
-    .to(bookMesh.position, {
-      y: originalPos.y, // lower down into the gap
-      duration: 0.3,
-      ease: 'power2.in'
-    })
-    .to(bookMesh.position, {
-      z: originalPos.z, // slide back flush into the row!
-      duration: 0.25,
-      ease: 'power2.out'
-    });
+  const finishPutBack = () => {
+    if (originalRot.order) bookMesh.rotation.order = originalRot.order;
+    state.focusedBookMesh = null;
+    hideBookInspectCard();
+  };
 
-  if (resetCamera) {
+  if (isWallShelf) {
+    gsap.timeline({ onComplete: finishPutBack })
+      .to(bookMesh.position, {
+        x: originalPos.x - 0.16,
+        y: originalPos.y + 0.10,
+        z: originalPos.z,
+        duration: 0.62,
+        ease: 'power2.inOut'
+      })
+      .to(bookMesh.rotation, {
+        x: originalRot.x,
+        y: originalRot.y,
+        z: originalRot.z,
+        duration: 0.62,
+        ease: 'power2.inOut'
+      }, '-=0.62')
+      .to(bookMesh.position, {
+        y: originalPos.y,
+        duration: 0.28,
+        ease: 'power2.in'
+      })
+      .to(bookMesh.position, {
+        x: originalPos.x,
+        duration: 0.25,
+        ease: 'power2.out'
+      });
+  } else if (isFloor) {
+    gsap.timeline({ onComplete: finishPutBack })
+      .to(bookMesh.position, {
+        x: originalPos.x,
+        y: originalPos.y + 0.18,
+        z: originalPos.z,
+        duration: 0.60,
+        ease: 'power2.inOut'
+      })
+      .to(bookMesh.rotation, {
+        x: originalRot.x,
+        y: originalRot.y,
+        z: originalRot.z,
+        duration: 0.55,
+        ease: 'power2.inOut',
+        onComplete: () => { if (originalRot.order) bookMesh.rotation.order = originalRot.order; }
+      }, '<')
+      .to(bookMesh.position, {
+        y: originalPos.y,
+        duration: 0.28,
+        ease: 'power2.in'
+      });
+  } else {
+    gsap.timeline({ onComplete: finishPutBack })
+      .to(bookMesh.position, {
+        x: originalPos.x,
+        y: originalPos.y + 0.14,
+        z: originalPos.z + zSign * 0.16,
+        duration: 0.65,
+        ease: 'power2.inOut'
+      })
+      .to(bookMesh.rotation, {
+        x: originalRot.x,
+        y: originalRot.y,
+        z: originalRot.z,
+        duration: 0.65,
+        ease: 'power2.inOut'
+      }, '-=0.65')
+      .to(bookMesh.position, {
+        y: originalPos.y,
+        duration: 0.3,
+        ease: 'power2.in'
+      })
+      .to(bookMesh.position, {
+        z: originalPos.z,
+        duration: 0.25,
+        ease: 'power2.out'
+      });
+  }
+
+  // Stay right in the aisle comfortably at eye height (never forcefully yank camera back to the doorway!)
+  if (keepStandingNear && !isFloor) {
     gsap.to(camera.position, {
-      x: 0,
-      y: 1.8,
-      z: 7.4,
-      duration: 1.6,
-      ease: 'power2.inOut'
-    });
-    gsap.to(controls.target, {
-      x: 0,
-      y: 1.2,
-      z: 0,
-      duration: 1.6,
-      ease: 'power2.inOut'
+      y: 1.48,
+      duration: 0.85,
+      ease: 'power2.out',
+      onUpdate: () => controls && controls.update()
     });
   }
 }
@@ -1920,7 +3272,15 @@ function putBackBook(resetCamera = true) {
 // ==========================================================================
 function onCanvasClick(event) {
   // If clicking on UI overlay, ignore
-  if (event.target.closest('.top-bar, .category-bar, .modal-backdrop, .book-inspect-card, .shelf-inspect-card')) {
+  if (event.target.closest('.top-bar, .category-bar, .entrance-hero, .modal-backdrop, .book-inspect-card, .shelf-inspect-card, .walk-nav-pad, .floating-bag-pill')) {
+    return;
+  }
+
+  // If user was dragging mouse to rotate view, ignore click (prevents accidental jumps when looking around)
+  const pPos = window.pointerDownPos || { x: event.clientX, y: event.clientY };
+  const pTime = window.pointerDownTime || 0;
+  const dragDist = Math.hypot(event.clientX - pPos.x, event.clientY - pPos.y);
+  if (dragDist > 6 || (pTime > 0 && Date.now() - pTime > 600)) {
     return;
   }
 
@@ -1931,10 +3291,17 @@ function onCanvasClick(event) {
 
   if (!raycaster || !camera) return;
 
+  // At entrance: plaque click toggles close-up zoom; anywhere else opens door & enters
+  if (document.body.classList.contains('at-entrance') || !isDoorOpen) {
+    handleEntrancePointerClick(event.clientX, event.clientY);
+    return;
+  }
+
   // 0. Check if entrance door was clicked
   if (doorModel) {
     const doorIntersects = raycaster.intersectObjects(doorModel.children, true);
     if (doorIntersects.length > 0) {
+      if (state.editingSticker) finishInlineStickerEdit(true);
       if (isDoorOpen && camera.position.z <= 7.4) {
         closeDoorAndExit();
       } else {
@@ -1944,23 +3311,12 @@ function onCanvasClick(event) {
     }
   }
 
-  // 0b. Check if memorial plaque was clicked from outside to inspect up close
-  if (plaqueModel && camera.position.z > 7.4) {
-    const plaqueIntersects = raycaster.intersectObjects(plaqueModel.children, true);
-    if (plaqueIntersects.length > 0) {
-      sfx.playClick();
-      gsap.to(camera.position, { x: 1.72, y: 1.35, z: 9.3, duration: 1.2, ease: 'power2.inOut', onUpdate: () => controls.update() });
-      gsap.to(controls.target, { x: 1.72, y: 1.35, z: 7.52, duration: 1.2, ease: 'power2.inOut', onUpdate: () => controls.update() });
-      return;
-    }
-  }
-
   // 1. Check if a 3D book was clicked
-  const bookIntersects = (booksGroup && booksGroup.children) ? raycaster.intersectObjects(booksGroup.children) : [];
+  const bookIntersects = (booksGroup && booksGroup.children) ? raycaster.intersectObjects(booksGroup.children).filter(h => h.object.visible) : [];
   if (bookIntersects.length > 0) {
     const clickedMesh = bookIntersects[0].object;
     if (clickedMesh.userData && clickedMesh.userData.isBook) {
-      // If this book is already elevated: return it to its slot immediately on touch!
+      if (state.editingSticker) finishInlineStickerEdit(true);
       if (state.focusedBookMesh === clickedMesh) {
         sfx.playClick();
         putBackBook(true);
@@ -1976,50 +3332,172 @@ function onCanvasClick(event) {
     }
   }
 
-  // 2. Check if a 3D category signboard was clicked
-  if (categorySignsGroup && categorySignsGroup.children) {
-    const signIntersects = raycaster.intersectObjects(categorySignsGroup.children, true);
-    if (signIntersects.length > 0) {
-      const hit = signIntersects[0].object;
-      const data = hit.userData || (hit.parent && hit.parent.userData);
-      if (data && data.isSign) {
-        sfx.playClick();
-        const targetX = data.side === 'left' ? -2.2 : 2.2;
-        if (camera) gsap.to(camera.position, { x: 0, y: 1.6, z: data.z, duration: 1.3, ease: 'power2.inOut' });
-        if (controls && controls.target) gsap.to(controls.target, { x: targetX, y: 1.1, z: data.z, duration: 1.5, ease: 'power2.inOut' });
-        return;
+  // 2. Check if a 3D white sticker was clicked (Direct Inline Typing on Sticker ONLY — clicking wood body does NOT open any panel)
+  if (state.libraryModel) {
+    const hits = raycaster.intersectObjects(state.libraryModel.children, true);
+    for (let i = 0; i < hits.length; i++) {
+      const hit = hits[i];
+      const obj = hit.object;
+      if (!obj || !obj.isMesh || !obj.visible) continue;
+
+      let sName = obj.userData && obj.userData.shelfName;
+      if (!sName) {
+        let p = obj;
+        while (p && p !== state.libraryModel) {
+          if (p.name && (p.name.startsWith('Left_') || p.name.startsWith('Right_')) && !p.name.endsWith('_Model')) {
+            sName = p.name;
+            break;
+          }
+          p = p.parent;
+        }
+      }
+
+      if (sName) {
+        const targetShelf = state.shelves.find(s => s.name === sName || sName.startsWith(s.name) || s.name.startsWith(sName));
+        if (targetShelf && targetShelf.hidden) continue; // Ignore hidden shelves cleanly
+
+        if (targetShelf && obj.userData && obj.userData.isLabelMesh) {
+          let clickedFace = 'front';
+          if (hit.face && Array.isArray(obj.material)) {
+            clickedFace = hit.face.materialIndex === 0 ? 'back' : 'front';
+          } else {
+            const centerZ = targetShelf.three_pos[2] + 0.279;
+            clickedFace = hit.point.z >= centerZ ? 'front' : 'back';
+          }
+          sfx.playClick();
+          if (state.focusedBookMesh) putBackBook(false);
+          startInlineStickerEdit(targetShelf, clickedFace);
+          return;
+        }
+        // Wood/shelf body clicked: do NOT open any side panel (handled via Miniature Settings)
+        if (targetShelf) {
+          if (state.editingSticker) finishInlineStickerEdit(true);
+          return;
+        }
       }
     }
   }
 
-  // 3. Check if a shelf unit was clicked
-  if (shelvesInteractionGroup && shelvesInteractionGroup.children) {
-    const shelfIntersects = raycaster.intersectObjects(shelvesInteractionGroup.children);
-    if (shelfIntersects.length > 0) {
-      const shelfBox = shelfIntersects[0].object;
-      if (shelfBox.userData && shelfBox.userData.isShelf) {
-        openShelfInspectCard(shelfBox.userData.shelf);
+  // 3. Any other click closes active inline edit before floor walk
+  if (state.editingSticker) {
+    finishInlineStickerEdit(true);
+  }
+
+  // 4. Check if Floor Tile was clicked (Tap on tile to walk directly to that spot)
+  if (state.roomArchitecture.floor) {
+    const floorIntersects = raycaster.intersectObject(state.roomArchitecture.floor, false);
+    if (floorIntersects.length > 0) {
+      const pt = floorIntersects[0].point;
+      // If outside, open door and walk in
+      if (!isDoorOpen || camera.position.z > 7.4) {
+        openDoorAndEnter();
         return;
       }
+      sfx.playSlide();
+      
+      const maxX = (state.roomArchitecture.wallDistance || 0.80) + 6.2;
+      const maxZ = 6.8;
+      const minZ = -((state.roomArchitecture.wallLength || 0.00) + 7.1);
+      const targetX = THREE.MathUtils.clamp(pt.x, -maxX, maxX);
+      const targetZ = THREE.MathUtils.clamp(pt.z, minZ, maxZ);
+
+      // Current camera view direction vector
+      const currentDir = new THREE.Vector3();
+      camera.getWorldDirection(currentDir);
+      currentDir.y = 0;
+      if (currentDir.lengthSq() < 0.01) currentDir.set(0, 0, -1);
+      currentDir.normalize();
+
+      gsap.to(camera.position, {
+        x: targetX,
+        y: 1.55,
+        z: targetZ,
+        duration: 1.1,
+        ease: 'power2.inOut',
+        onUpdate: () => controls.update()
+      });
+      gsap.to(controls.target, {
+        x: targetX + currentDir.x * 2.5,
+        y: 1.30,
+        z: targetZ + currentDir.z * 2.5,
+        duration: 1.1,
+        ease: 'power2.out',
+        onUpdate: () => controls.update()
+      });
+
+      const shelfCard = document.getElementById('shelf-inspect-card');
+      if (shelfCard) shelfCard.style.display = 'none';
+      highlightActiveShelf(null);
+      return;
     }
   }
 
-  // If clicked empty space, hide shelf card
+  // If clicked empty space, hide shelf card and remove active shelf highlight
   const shelfCard = document.getElementById('shelf-inspect-card');
   if (shelfCard) shelfCard.style.display = 'none';
+  highlightActiveShelf(null);
 }
 
 // ==========================================================================
 // 3-Line Menu Drawer Categories Population
 // ==========================================================================
+function navigateToCategory(catId) {
+  const cat = state.categories.find(c => c.id === catId);
+  let shelf = state.shelves.find(s =>
+    !s.hidden && (s.category === catId ||
+    (s.category_mode === 'split' && (s.category_front === catId || s.category_back === catId)))
+  );
+  if (!shelf && cat) {
+    shelf = state.shelves.find(s => !s.hidden && s.side === cat.side && cat.rows && cat.rows.includes(s.row));
+  }
+  if (!shelf) {
+    // If unassigned/floor-stacked books exist for this category, glide to Floor Corner Stack
+    const stackBook = findBookMesh(m => m.userData && m.userData.book && m.userData.book.category === catId);
+    if (stackBook) {
+      focusOnBook(stackBook);
+    }
+    return;
+  }
+
+  const isBack = shelf.category_mode === 'split' && shelf.category_back === catId && shelf.category_front !== catId;
+  const centerZ = shelf.three_pos[2] + 0.279;
+  const camX = shelf.three_pos[0];
+  const camZ = isBack ? (centerZ - 0.85) : (centerZ + 0.85);
+  const targetLook = new THREE.Vector3(shelf.three_pos[0], 1.45, centerZ);
+
+  if (camera && controls) {
+    state.isOverviewMode = false;
+    const waypoints = state.cameraMode === 'free'
+      ? [{ x: camX, y: 1.55, z: camZ }]
+      : computeSmartCameraWaypoints(camera.position.x, camera.position.z, camera.position.y, camX, camZ, 1.55);
+    const tl = gsap.timeline({ onComplete: () => { controls.target.copy(targetLook); } });
+    let px = camera.position.x;
+    let pz = camera.position.z;
+    waypoints.forEach((wp, idx) => {
+      const d = Math.hypot(wp.x - px, wp.z - pz);
+      const dur = Math.max(0.35, Math.min(1.0, d * 0.22));
+      const isFinal = idx === waypoints.length - 1;
+      const lx = isFinal ? targetLook.x : wp.x + ((wp.x - px) / Math.max(0.01, d)) * 1.4;
+      const lz = isFinal ? targetLook.z : wp.z + ((wp.z - pz) / Math.max(0.01, d)) * 1.4;
+      tl.to(camera.position, { x: wp.x, y: wp.y, z: wp.z, duration: dur, ease: isFinal ? 'power2.out' : 'none', onUpdate: () => controls.update() });
+      tl.to(controls.target, { x: lx, y: isFinal ? targetLook.y : 1.42, z: lz, duration: dur * 0.9, ease: 'power2.out', onUpdate: () => controls.update() }, '<');
+      px = wp.x;
+      pz = wp.z;
+    });
+  }
+}
+
 function populateDrawerCategories() {
   const container = document.getElementById('drawer-categories-list');
   if (!container) return;
   container.innerHTML = state.categories.map(cat => {
+    const numBadge = cat.diagram_number ? `#${cat.diagram_number} ` : '';
+    const catTitle = getCategoryDisplayName(cat.id, false);
+    const shortCat = getCategoryDisplayName(cat.id, true);
     return `
-      <div class="drawer-cat-chip" data-category="${cat.id}">
+      <div class="drawer-cat-chip" data-category="${cat.id}" title="${catTitle}">
         <span class="drawer-cat-dot" style="background: ${cat.color || '#38bdf8'};"></span>
-        <span class="drawer-cat-name">${cat.name.split(' ')[0]}</span>
+        <span class="drawer-cat-name">${numBadge}${shortCat}</span>
       </div>
     `;
   }).join('');
@@ -2029,17 +3507,7 @@ function populateDrawerCategories() {
       sfx.playClick();
       const catId = chip.dataset.category;
       state.isOverviewMode = false;
-      const cat = state.categories.find(c => c.id === catId);
-      if (cat) {
-        const shelf = state.shelves.find(s => s.category === catId) ||
-          state.shelves.find(s => s.side === cat.side && cat.rows && cat.rows.includes(s.row));
-        if (shelf) {
-          const z = shelf.three_pos[2];
-          const x = cat.side === 'left' ? -2.2 : 2.2;
-          if (camera) gsap.to(camera.position, { x: 0, y: 1.6, z: z, duration: 1.2, ease: 'power2.inOut' });
-          if (controls && controls.target) gsap.to(controls.target, { x: x, y: 1.1, z: z, duration: 1.4, ease: 'power2.inOut' });
-        }
-      }
+      navigateToCategory(catId);
       const menuDrawer = document.getElementById('menu-drawer');
       const menuBackdrop = document.getElementById('menu-drawer-backdrop');
       if (menuDrawer) menuDrawer.classList.remove('active');
@@ -2215,58 +3683,927 @@ function setupEventListeners() {
   const clearBtn = document.getElementById('clear-search-btn');
   const searchDropdown = document.getElementById('search-dropdown');
 
-  // Live search input
-  searchInput.addEventListener('input', (e) => {
-    const query = e.target.value.trim().toLowerCase();
-    clearBtn.style.display = query ? 'flex' : 'none';
+  // Live search input (optional if top bar has search removed)
+  if (searchInput && clearBtn && searchDropdown) {
+    searchInput.addEventListener('input', (e) => {
+      const query = e.target.value.trim().toLowerCase();
+      clearBtn.style.display = query ? 'flex' : 'none';
 
-    if (!query) {
+      if (!query) {
+        searchDropdown.style.display = 'none';
+        return;
+      }
+
+      performSearch(query);
+    });
+
+    clearBtn.addEventListener('click', () => {
+      searchInput.value = '';
+      clearBtn.style.display = 'none';
       searchDropdown.style.display = 'none';
-      return;
+    });
+
+    // Close search dropdown on outside click
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('.search-section')) {
+        searchDropdown.style.display = 'none';
+      }
+    });
+
+    // Keyboard "/" shortcut focuses header search cleanly when present
+    document.addEventListener('keydown', (e) => {
+      if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const ae = document.activeElement;
+        if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable)) return;
+        if (state.editingSticker && state.editingSticker.active) return;
+        e.preventDefault();
+        searchInput.focus();
+      }
+    });
+  }
+
+  // Multi-Language i18n Dictionary (ML, EN, AR, HI, TA — 100% App-Wide)
+  const I18N = {
+    ml: {
+      loading_title: 'സി.എച്ച്. മെമ്മോറിയൽ ലൈബ്രറി ലോഡ് ചെയ്യുന്നു...',
+      loading_status: 'ബ്ലെൻഡർ മോഡലും ഷെൽഫുകളും ഒരുക്കുന്നു...',
+      app_title: 'സി.എച്ച്. മെമ്മോറിയൽ',
+      app_subtitle: 'ലൈബ്രറി',
+      entrance_eyebrow: 'സി.എച്ച്. മുഹമ്മദ് കോയ',
+      entrance_hero_line1: 'സി.എച്ച്. മെമ്മോറിയൽ',
+      entrance_hero_line2: 'ലൈബ്രറി',
+      entrance_brand: 'സി.എച്ച്. മെമ്മോറിയൽ ലൈബ്രറി',
+      entrance_enter: 'ലൈബ്രറിയിൽ പ്രവേശിക്കുക',
+      plaque_back_hint: '← തിരികെ പ്രവേശന കവാടത്തിലേക്ക് (ഫലകത്തിലോ പുറത്തോ തൊടുക)',
+      stats_books_word: 'പുസ്തകങ്ങൾ',
+      stats_collections_word: 'വിഭാഗങ്ങൾ',
+      search_placeholder: 'പുസ്തകമോ രചയിതാവോ തിരയുക...',
+      search_hint: 'ക്ലിക്ക് ചെയ്താൽ ക്യാമറ ആ ബുക്കിലേക്ക് പറക്കും',
+      clear_btn: 'ക്ലിയർ',
+      menu_title: 'മെനു & സെറ്റിംഗ്സ്',
+      drawer_title: 'മെനു & സെറ്റിംഗ്സ്',
+      drawer_subtitle: 'സി.എച്ച്. മെമ്മോറിയൽ ലൈബ്രറി',
+      close: 'അടയ്ക്കുക',
+      cancel: 'റദ്ദാക്കുക',
+      lang_section_title: 'ഭാഷ തിരഞ്ഞെടുക്കുക (Language)',
+      nav_section_title: 'നാവിഗേഷൻ & ക്യാമറ',
+      door_toggle: 'വാതിൽ തുറക്കുക / അടയ്ക്കുക',
+      header_exit_btn: 'പുറത്തേക്ക്',
+      header_exit_title: 'തിരികെ C.H. മെമ്മോറിയൽ കവാടത്തിലേക്ക് പോകുക',
+      door_open: 'തുറക്കുക',
+      door_close: 'അടയ്ക്കുക',
+      cam_path_mode: 'ക്യാമറ പാത്ത് മോഡ്',
+      cam_systematic: 'സിസ്റ്റമാറ്റിക്',
+      cam_free: 'ഫ്രീ ഫ്ലൈറ്റ്',
+      overview_btn: 'മുകളിൽ നിന്നുള്ള വ്യൂ (Overview)',
+      mgmt_section_title: 'ലൈബ്രറി മാനേജ്‌മെന്റ്',
+      miniature_btn: 'മിനിയേച്ചർ ലൈബ്രറി & ഷെൽഫ് ബാഗ്',
+      bag_count_suffix: 'ബാഗിൽ',
+      terminal_btn: 'ഡാറ്റാ ടെർമിനൽ (SQL / Data)',
+      add_book_btn: 'പുതിയ ബുക്ക് ചേർക്കുക',
+      shelves_cat_btn: 'ഷെൽഫുകളും കാറ്റഗറികളും',
+      room_dims_btn: 'റൂം അളവുകൾ (നീളം, വീതി, ഉയരം)',
+      appearance_btn: 'കളർ ഗ്രേഡിംഗ് & ടെക്സ്ചർ (Shelf / Floor / Ceiling)',
+      studio_tag: 'സ്റ്റുഡിയോ',
+      jump_cat_title: 'കാറ്റഗറികളിലേക്ക് പോകുക',
+      put_back: 'തിരികെ വെക്കുക',
+      move_book: 'സ്ഥാനം മാറ്റുക',
+      issue_book: 'ഇഷ്യൂ ചെയ്യുക',
+      status_on_shelf: 'ഷെൽഫിൽ',
+      status_floor_stack: 'മൂലയിലെ അടുക്ക്',
+      status_wall_shelf: 'ചുമർ ഷെൽഫ്',
+      book_location_label: 'കൃത്യമായ സ്ഥാനം',
+      floor_stack_loc: 'മൂലയിലെ നിലം (Corner Floor Stack)',
+      floor_stack_short: 'മൂലയിലെ നിലം',
+      wall_shelf_loc: 'വലതു ചുമരിലെ അറ്റാച്ച്ഡ് ഷെൽഫ്',
+      wall_shelf_short: 'ചുമർ ഷെൽഫ്',
+      tier_prefix: 'തട്ട്',
+      moving_to_suffix: 'ലേക്ക് ക്യാമറ നീങ്ങുന്നു...',
+      no_desc: 'വിവരണം ലഭ്യമല്ല.',
+      slot_prefix: 'സ്ലോട്ട്',
+      lbl_target_shelf: 'ലക്ഷ്യ ഷെൽഫ് (Target Shelf) *',
+      rack_1: 'റാക്ക് 1 (ഏറ്റവും താഴെ)',
+      rack_2: 'റാക്ക് 2 (താഴത്തെ നടുവിൽ)',
+      rack_3: 'റാക്ക് 3 (നടുവിലെ റാക്ക്)',
+      rack_4: 'റാക്ക് 4 (മുകളിലെ നടുവിൽ)',
+      rack_5: 'റാക്ക് 5 (ഏറ്റവും മുകളിൽ)',
+      admin_add_title: 'ഷെൽഫിലേക്ക് പുതിയ ബുക്ക് ചേർക്കുക',
+      admin_add_subtitle: 'വിവരങ്ങൾ നൽകിയാൽ 3D ഷെൽഫിൽ തനിയെ ബുക്ക് രൂപപ്പെടും',
+      tab_new_book: 'പുതിയ ബുക്ക്',
+      tab_manage_books: 'ലൈബ്രറി ബുക്കുകൾ',
+      tab_shelves: 'ഷെൽഫുകളും കാറ്റഗറികളും',
+      form_book_title: 'ബുക്കിന്റെ പേര് (Book Title) *',
+      ph_book_title: 'ഉദാ: ആടുജീവിതം',
+      form_book_author: 'എഴുതിയ ആളുടെ പേര് (Author) *',
+      ph_book_author: 'ഉദാ: ബെന്യാമിൻ',
+      form_book_barcode: 'ബാർകോഡ് നമ്പർ (Barcode) *',
+      form_book_category: 'കാറ്റഗറി (Category) *',
+      form_book_color: 'ബുക്കിന്റെ നിറം (Spine Color)',
+      form_book_year: 'പ്രസിദ്ധീകരിച്ച വർഷം (Year)',
+      form_custom_place: 'ഷെൽഫിലെ സ്ഥാനം കസ്റ്റമൈസ് ചെയ്യുക',
+      lbl_face: 'ഷെൽഫ് വശം (Face)',
+      lbl_rack: 'റാക്ക് ലെവൽ (Rack)',
+      lbl_bay: 'അറ / ബേ (Bay)',
+      lbl_slot: 'സ്ലോട്ട് (Slot 1-15)',
+      opt_auto: 'Auto',
+      opt_front: 'മുൻവശം (Front)',
+      opt_back: 'പിൻവശം (Back)',
+      opt_rack3: 'റാക്ക് 3 (Middle)',
+      opt_rack2: 'റാക്ക് 2 (Lower)',
+      opt_rack1: 'റാക്ക് 1 (Bottom)',
+      opt_rack4: 'റാക്ക് 4 (Upper)',
+      opt_rack5: 'റാക്ക് 5 (Top)',
+      opt_bay1: 'ഇടതുഭാഗം (Bay 1)',
+      opt_bay2: 'വലതുഭാഗം (Bay 2)',
+      form_book_desc: 'ചെറിയ വിവരണം (Description)',
+      ph_book_desc: 'ബുക്കിന്റെ ലഘുവിവരണം...',
+      btn_create_book: '3D ഷെൽഫിൽ ബുക്ക് നിർമ്മിക്കുക',
+      col_book: 'ബുക്ക്',
+      col_title: 'ടൈറ്റിൽ',
+      col_author: 'ഓതർ',
+      col_category: 'കാറ്റഗറി',
+      col_barcode: 'ബാർകോഡ്',
+      col_location: 'ലൊക്കേഷൻ',
+      col_action: 'ആക്ഷൻ',
+      col_shelf_row: 'ഷെൽഫ് റോ (Row)',
+      col_cur_cat: 'നിലവിലെ കാറ്റഗറി',
+      col_assign_cat: 'കാറ്റഗറി മാറ്റുക',
+      col_books: 'ബുക്കുകൾ',
+      col_book_num: 'ബുക്ക് നമ്പർ',
+      col_target_rack: 'ടാർഗറ്റ് റാക്ക്',
+      lbl_categories: 'കാറ്റഗറികൾ',
+      lbl_shelves_total: 'ഷെൽഫുകൾ (17 റോകൾ)',
+      btn_new_cat: '+ പുതിയ കാറ്റഗറി ഉണ്ടാക്കുക',
+      wing_all: 'എല്ലാ ഷെൽഫുകളും (All)',
+      wing_left: 'ഇടതുഭാഗം (Left Wing)',
+      wing_right: 'വലതുഭാഗം (Right Wing)',
+      wing_left_short: 'ഇടത്',
+      wing_right_short: 'വലത്',
+      current_cats_title: 'നിലവിലെ കാറ്റഗറികൾ',
+      edit_loc_title: 'ഷെൽഫിലെ സ്ഥാനം മാറ്റുക',
+      edit_loc_sub: 'ബുക്കിന്റെ പുതിയ റാക്കും സ്ലോട്ടും തിരഞ്ഞെടുക്കുക',
+      btn_move_submit: 'പുതിയ സ്ഥാനത്തേക്ക് മാറ്റുക',
+      add_cat_title: 'പുതിയ കാറ്റഗറി ഉണ്ടാക്കുക',
+      add_cat_sub: 'കാറ്റഗറി ഉണ്ടാക്കി ഷെൽഫുകളിലേക്ക് അസൈൻ ചെയ്യാം',
+      lbl_cat_name: 'കാറ്റഗറിയുടെ പേര് *',
+      ph_cat_name: 'ഉദാ: ശാസ്ത്രം (Science)',
+      lbl_cat_id: 'ഐഡി / കോഡ് *',
+      lbl_cat_color: 'നിറം',
+      lbl_cat_side: 'വശം (Wing) *',
+      lbl_cat_row: 'ഷെൽഫ് റോ (Row) *',
+      btn_create_cat: 'കാറ്റഗറി ഉണ്ടാക്കുക',
+      term_title: 'ഡാറ്റാ ടെർമിനൽ (SQL & സ്ട്രക്ചേർഡ് ഡാറ്റ)',
+      term_sub: 'SQL INSERT, JSON അല്ലെങ്കിൽ CSV ലിസ്റ്റ് പേസ്റ്റ് ചെയ്യുക.',
+      term_samples: 'സാമ്പിൾ ടെംപ്ലേറ്റുകൾ:',
+      term_analyze: 'വിശകലനം ചെയ്യുക (Analyze)',
+      term_import: 'ഷെൽഫിലേക്ക് ചേർക്കുക',
+      term_preview_title: 'പരിശോധിച്ച വിവരങ്ങൾ (Preview)',
+      room_modal_title: 'റൂം അളവുകൾ (നീളം, വീതി, ഉയരം)',
+      room_modal_subtitle: 'ചുമരുകളുടെ ഉയരവും, റൂമിന്റെ നീളവും വീതിയും മാറ്റുക',
+      room_width_label: 'റൂം വീതി / ഇടത്-വലത് അകലം (Width):',
+      room_length_label: 'റൂം നീളം / ബാക്ക് വാൾ അകലം (Length):',
+      room_height_label: 'ചുമരുകളുടെയും സീലിംഗിന്റെയും ഉയരം (Height):',
+      room_slider_tip: '💡 സ്ലൈഡറുകൾ മാറ്റുമ്പോൾ റൂമിന്റെ അളവുകൾ തത്സമയം 3D-യിൽ കാണാം.',
+      reset: 'റീസെറ്റ് ചെയ്യുക',
+      save: 'സേവ് ചെയ്യുക (Done)',
+      mini_title: 'മിനിയേച്ചർ ലൈബ്രറി & ഷെൽഫ് ബാഗ്',
+      mini_subtitle: 'ഷെൽഫുകൾ ഹൈഡ് ചെയ്ത് ബാഗിൽ സൂക്ഷിക്കാനും, സ്ഥാനം മാറ്റി റീ-ഓർഡർ ചെയ്യാനും ക്ലിക്ക് ചെയ്യുക',
+      mini_mode_hide: 'ബാഗിലേക്ക് (Hide)',
+      mini_mode_swap: 'സ്ഥാനം മാറ്റുക (Reorder)',
+      mini_mode_view: '3D-യിൽ കാണുക',
+      mini_hint_hide: 'മറയ്ക്കേണ്ട ഷെൽഫിൽ ക്ലിക്ക് ചെയ്താൽ അത് ബാഗിലേക്ക് മാറും',
+      mini_hint_swap_pick1: 'സ്ഥാനം മാറ്റാൻ ആദ്യത്തെ ഷെൽഫ് ക്ലിക്ക് ചെയ്യുക',
+      mini_hint_swap_pick2: 'ഇനി രണ്ടാമത്തെ ഷെൽഫ് ക്ലിക്ക് ചെയ്യുക',
+      mini_hint_place_bag: 'ബാഗിലെ ഷെൽഫ് വെക്കാൻ മാപ്പിൽ ഇഷ്ടമുള്ള സ്ഥലം ക്ലിക്ക് ചെയ്യുക',
+      mini_hint_view: '3D-യിൽ കാണേണ്ട ഷെൽഫ് ക്ലിക്ക് ചെയ്യുക',
+      bag_dock_title: 'സ്റ്റോറേജ് ബാഗ് (സൂക്ഷിച്ചുവെച്ച ഷെൽഫുകൾ)',
+      bag_dock_hint: 'തിരികെ പഴയ സ്ഥലത്തോ മാപ്പിലെ വേറൊരു സ്ഥലത്തോ വെക്കാം',
+      bag_empty: 'ബാഗിൽ ഷെൽഫുകളൊന്നുമില്ല',
+      bag_restore_orig: '↩️ പഴയ സ്ഥലത്ത്',
+      bag_place_other: '📍 വേറൊരു സ്ഥലത്ത്',
+      mini_restore_all: 'എല്ലാം തിരികെ വെക്കുക (Restore All)',
+      done: 'പൂർത്തിയായി (Done)',
+      floating_bag_label: 'ബാഗ്',
+      inline_typing_hint: '⌨️ സ്റ്റിക്കറിൽ നേരിട്ട് ടൈപ്പ് ചെയ്യുക • സേവ്: Enter • കാൻസൽ: Esc',
+      bottom_helper: 'മൗസ് ഡ്രാഗ് ചെയ്ത് ചുറ്റും നോക്കാം • സ്റ്റിക്കറിൽ തൊട്ട് നേരിട്ട് ടൈപ്പ് ചെയ്യാം • തറയിൽ ക്ലിക്ക് ചെയ്ത് നടക്കാം',
+      ms_title: 'കളർ ഗ്രേഡിംഗ് & ടെക്സ്ചർ സ്റ്റുഡിയോ',
+      ms_subtitle: 'ഷെൽഫ്, ടൈൽ, ചുമർ, സീലിംഗിലെ ഓരോ ഭാഗവും വെവ്വേറെ മാറ്റാം',
+      ms_grp_room: 'ഷെൽഫ്, ചുമർ & നിലത്തെ ടൈൽ',
+      ms_grp_ceiling: 'സീലിംഗ് ഭാഗങ്ങൾ (വെവ്വേറെ മാറ്റാം)',
+      ms_part_steel: 'സ്റ്റീൽ',
+      ms_part_wood: 'തടി',
+      ms_part_walls: 'ചുമർ',
+      ms_part_floor: 'ടൈൽസ്',
+      ms_part_cslab: 'റൂഫ് ബേസ്',
+      ms_part_cbeams: 'ബീമുകൾ',
+      ms_part_cled: 'LED സ്ട്രിപ്പ്',
+      ms_part_cbezel: 'ലൈറ്റ് റിംഗ്',
+      ms_part_cbulbs: 'ബൾബ്/വെളിച്ചം',
+      ms_textures_label: 'ടെക്സ്ചർ തിരഞ്ഞെടുക്കുക / പുതിയത് ചേർക്കുക',
+      ms_upload_btn: 'സ്വന്തം ടെക്സ്ചർ ചേർക്കുക',
+      ms_custom_active: 'സ്വന്തം ടെക്സ്ചർ ഉപയോഗിക്കുന്നു',
+      ms_remove_tex: 'നീക്കുക',
+      ms_saturation: 'സാച്ചുറേഷൻ (Saturation)',
+      ms_contrast: 'കോൺട്രാസ്റ്റ് (Contrast)',
+      ms_brightness: 'വെളിച്ചം (Brightness)',
+      ms_color_grade: 'കളർ ഗ്രേഡ്',
+      ms_grade_mix: 'ഗ്രേഡ് അളവ് (Intensity)',
+      ms_reset_part: 'ഈ ഭാഗം റീസെറ്റ്',
+      ms_reset_all: 'എല്ലാം ഡിഫോൾട്ട്',
+      found_books_suffix: 'ബുക്കുകൾ കണ്ടെത്തി',
+      no_books_found: 'സാമ്യമുള്ള ബുക്കുകൾ ഒന്നും കണ്ടെത്താനായില്ല',
+      all_cats_pill: 'എല്ലാം (All)',
+      add_cat_chip: '+ കാറ്റഗറി',
+      blank_label: 'ഒഴിവുണ്ട്',
+      units_label: 'യൂണിറ്റുകൾ',
+      books_word: 'ബുക്കുകൾ',
+      view_3d_btn: '3D വ്യൂ',
+      change_btn: 'മാറ്റുക',
+      alert_issued: 'വിജയകരമായി ഇഷ്യൂ ചെയ്തു!',
+      confirm_delete: 'ഈ ബുക്ക് ലൈബ്രറിയിൽ നിന്ന് നീക്കം ചെയ്യണമെന്നുറപ്പാണോ?'
+    },
+    en: {
+      loading_title: 'Loading C.H. Memorial Library...',
+      loading_status: 'Preparing shelves, books & interior...',
+      app_title: 'C.H. Memorial',
+      app_subtitle: 'LIBRARY',
+      entrance_eyebrow: 'C.H. MUHAMMED KOYA',
+      entrance_hero_line1: 'C.H. Memorial',
+      entrance_hero_line2: 'Library',
+      entrance_brand: 'C.H. Memorial Library',
+      entrance_enter: 'Enter the library',
+      plaque_back_hint: '← Back to entrance (Click plaque or outside)',
+      stats_books_word: 'books',
+      stats_collections_word: 'collections',
+      search_placeholder: 'Search books or authors',
+      search_hint: 'Click a result to navigate smoothly to that book',
+      clear_btn: 'Clear',
+      menu_title: 'Menu & Settings',
+      drawer_title: 'Menu & Settings',
+      drawer_subtitle: 'C.H. Memorial Library Controls',
+      close: 'Close',
+      cancel: 'Cancel',
+      lang_section_title: 'Select Language',
+      nav_section_title: 'Navigation & Camera',
+      door_toggle: 'Open / Close Door',
+      header_exit_btn: 'Exit',
+      header_exit_title: 'Return outside to C.H. Memorial entrance',
+      door_open: 'Open',
+      door_close: 'Close',
+      cam_path_mode: 'Camera Path Mode',
+      cam_systematic: 'Systematic',
+      cam_free: 'Free Flight',
+      overview_btn: 'Top-Down Overview',
+      mgmt_section_title: 'Library Management',
+      miniature_btn: 'Miniature Library & Shelf Bag',
+      bag_count_suffix: 'in Bag',
+      terminal_btn: 'Data Terminal (SQL / Data)',
+      add_book_btn: 'Add New Book',
+      shelves_cat_btn: 'Shelves & Categories',
+      room_dims_btn: 'Room Dimensions (W, L, H)',
+      appearance_btn: 'Material Studio (Shelf / Floor / Ceiling)',
+      studio_tag: 'Studio',
+      jump_cat_title: 'Jump to Categories',
+      put_back: 'Put Back',
+      move_book: 'Move Slot',
+      issue_book: 'Issue Book',
+      status_on_shelf: 'On Shelf',
+      status_floor_stack: 'Corner Floor Stack',
+      status_wall_shelf: 'Wall Shelf',
+      book_location_label: 'Exact Location',
+      floor_stack_loc: 'Front-Right Corner Floor',
+      floor_stack_short: 'Corner Floor Stack',
+      wall_shelf_loc: 'Right Wall Mounted Shelf',
+      wall_shelf_short: 'Wall Shelf',
+      tier_prefix: 'Tier',
+      moving_to_suffix: '— moving camera...',
+      no_desc: 'No description available.',
+      slot_prefix: 'Slot',
+      lbl_target_shelf: 'Target Shelf *',
+      rack_1: 'Rack 1 (Bottom)',
+      rack_2: 'Rack 2 (Lower)',
+      rack_3: 'Rack 3 (Middle)',
+      rack_4: 'Rack 4 (Upper)',
+      rack_5: 'Rack 5 (Top)',
+      admin_add_title: 'Add New Book to Library',
+      admin_add_subtitle: 'Fill details to place a 3D book automatically',
+      tab_new_book: 'New Book',
+      tab_manage_books: 'Library Books',
+      tab_shelves: 'Shelves & Categories',
+      form_book_title: 'Book Title *',
+      ph_book_title: 'e.g. Aadujeevitham',
+      form_book_author: 'Author Name *',
+      ph_book_author: 'e.g. Benyamin',
+      form_book_barcode: 'Barcode Number *',
+      form_book_category: 'Category *',
+      form_book_color: 'Spine Color',
+      form_book_year: 'Publication Year',
+      form_custom_place: 'Customize Shelf Placement',
+      lbl_face: 'Shelf Face',
+      lbl_rack: 'Rack Level',
+      lbl_bay: 'Bay Section',
+      lbl_slot: 'Slot (1-15)',
+      opt_auto: 'Auto',
+      opt_front: 'Front Face',
+      opt_back: 'Back Face',
+      opt_rack3: 'Rack 3 (Middle)',
+      opt_rack2: 'Rack 2 (Lower)',
+      opt_rack1: 'Rack 1 (Bottom)',
+      opt_rack4: 'Rack 4 (Upper)',
+      opt_rack5: 'Rack 5 (Top)',
+      opt_bay1: 'Left (Bay 1)',
+      opt_bay2: 'Right (Bay 2)',
+      form_book_desc: 'Brief Description',
+      ph_book_desc: 'Short summary about the book...',
+      btn_create_book: 'Create 3D Book',
+      col_book: 'Book',
+      col_title: 'Title',
+      col_author: 'Author',
+      col_category: 'Category',
+      col_barcode: 'Barcode',
+      col_location: 'Location',
+      col_action: 'Action',
+      col_shelf_row: 'Shelf Row',
+      col_cur_cat: 'Current Category',
+      col_assign_cat: 'Assign Category',
+      col_books: 'Books',
+      col_book_num: 'Book No.',
+      col_target_rack: 'Target Rack',
+      lbl_categories: 'Categories',
+      lbl_shelves_total: 'Shelves (17 Rows)',
+      btn_new_cat: '+ New Category',
+      wing_all: 'All Shelves',
+      wing_left: 'Left Wing',
+      wing_right: 'Right Wing',
+      wing_left_short: 'Left',
+      wing_right_short: 'Right',
+      current_cats_title: 'Current Categories',
+      edit_loc_title: 'Change Shelf Slot',
+      edit_loc_sub: 'Choose the new rack and slot for this book',
+      btn_move_submit: 'Move to New Slot',
+      add_cat_title: 'Create New Category',
+      add_cat_sub: 'Add a category and assign it to shelves',
+      lbl_cat_name: 'Category Name *',
+      ph_cat_name: 'e.g. Science',
+      lbl_cat_id: 'ID / Slug *',
+      lbl_cat_color: 'Theme Color',
+      lbl_cat_side: 'Wing / Side *',
+      lbl_cat_row: 'Assign Row *',
+      btn_create_cat: 'Create Category',
+      term_title: 'Data Terminal (SQL & Structured Data)',
+      term_sub: 'Paste SQL INSERT, JSON, or CSV data to batch-import books.',
+      term_samples: 'Sample Templates:',
+      term_analyze: 'Analyze & Preview',
+      term_import: 'Add Books to Shelves',
+      term_preview_title: 'Parsed Books Preview',
+      room_modal_title: 'Room Dimensions (Width, Length, Height)',
+      room_modal_subtitle: 'Adjust wall height, room length and corridor width live',
+      room_width_label: 'Room Width (Left / Right Distance):',
+      room_length_label: 'Room Length (Back Wall Distance):',
+      room_height_label: 'Wall & Ceiling Height:',
+      room_slider_tip: '💡 Move sliders to resize room dimensions live in 3D.',
+      reset: 'Reset Defaults',
+      save: 'Save & Done',
+      mini_title: 'Miniature Library & Shelf Bag',
+      mini_subtitle: 'Hide shelves into your Storage Bag or reorder / swap shelf positions',
+      mini_mode_hide: 'Hide to Bag',
+      mini_mode_swap: 'Reorder / Swap',
+      mini_mode_view: 'View in 3D',
+      mini_hint_hide: 'Click any shelf in the map to pack & hide it into the Bag',
+      mini_hint_swap_pick1: 'Click the first shelf slot to move or swap',
+      mini_hint_swap_pick2: 'Now click the destination shelf/slot to swap positions',
+      mini_hint_place_bag: 'Click any slot in the map to place the bagged shelf there',
+      mini_hint_view: 'Click any shelf in the map to fly there in 3D',
+      bag_dock_title: 'Storage Bag (Hidden Shelves)',
+      bag_dock_hint: 'Restore to original spot or pick any slot on the map to place it',
+      bag_empty: 'Storage bag is empty — all shelves are visible in 3D',
+      bag_restore_orig: '↩️ Restore Spot',
+      bag_place_other: '📍 Place Elsewhere',
+      mini_restore_all: 'Restore All & Reset Positions',
+      done: 'Done',
+      floating_bag_label: 'Bag',
+      inline_typing_hint: '⌨️ Type directly on the sticker • Enter to Save • Esc to Cancel',
+      bottom_helper: 'Drag to look around • Tap any white sticker to type directly • Click floor to walk',
+      ms_title: 'Material Grading & Texture Studio',
+      ms_subtitle: 'Customize Shelves, Floor Tiles, Walls & every Ceiling item individually',
+      ms_grp_room: 'Shelf, Wall & Floor Tiles',
+      ms_grp_ceiling: 'Ceiling Items (Individual)',
+      ms_part_steel: 'Steel',
+      ms_part_wood: 'Wood',
+      ms_part_walls: 'Walls',
+      ms_part_floor: 'Tiles',
+      ms_part_cslab: 'Roof Base',
+      ms_part_cbeams: 'Beams',
+      ms_part_cled: 'LED Strip',
+      ms_part_cbezel: 'Light Ring',
+      ms_part_cbulbs: 'Light Bulbs',
+      ms_textures_label: 'Select Texture Preset or Upload Custom',
+      ms_upload_btn: 'Add Custom Texture',
+      ms_custom_active: 'Custom Texture Active',
+      ms_remove_tex: 'Remove',
+      ms_saturation: 'Saturation',
+      ms_contrast: 'Contrast',
+      ms_brightness: 'Brightness',
+      ms_color_grade: 'Color Grade',
+      ms_grade_mix: 'Grade Intensity',
+      ms_reset_part: 'Reset Part',
+      ms_reset_all: 'Reset All Defaults',
+      found_books_suffix: 'books found',
+      no_books_found: 'No matching books found',
+      all_cats_pill: 'All',
+      add_cat_chip: '+ Category',
+      blank_label: 'Blank',
+      units_label: 'units',
+      books_word: 'books',
+      view_3d_btn: '3D View',
+      change_btn: 'Move',
+      alert_issued: 'Book issued successfully!',
+      confirm_delete: 'Are you sure you want to remove this book from the library?'
+    },
+    ar: {
+      loading_title: 'جارٍ تحميل مكتبة سي إتش التذكارية...',
+      loading_status: 'تجهيز الرفوف والكتب...',
+      app_title: 'مكتبة سي إتش التذكارية',
+      app_subtitle: 'LIBRARY',
+      entrance_eyebrow: 'سي إتش محمد كويا',
+      entrance_hero_line1: 'مكتبة سي إتش',
+      entrance_hero_line2: 'التذكارية',
+      entrance_brand: 'مكتبة سي إتش التذكارية',
+      entrance_enter: 'دخول المكتبة',
+      plaque_back_hint: '← العودة إلى البوابة',
+      stats_books_word: 'كتاب',
+      stats_collections_word: 'مجموعات',
+      search_placeholder: 'ابحث عن كتاب أو مؤلف...',
+      search_hint: 'انقر للانتقال مباشرة إلى الكتاب',
+      clear_btn: 'مسح',
+      menu_title: 'القائمة والإعدادات',
+      drawer_title: 'القائمة والإعدادات',
+      drawer_subtitle: 'مكتبة سي إتش التذكارية',
+      close: 'إغلاق',
+      cancel: 'إلغاء',
+      lang_section_title: 'اختر اللغة (Language)',
+      nav_section_title: 'التنقل والكاميرا',
+      door_toggle: 'فتح / إغلاق الباب',
+      header_exit_btn: 'خروج',
+      header_exit_title: 'العودة إلى بوابة الدخول',
+      door_open: 'فتح',
+      door_close: 'إغلاق',
+      cam_path_mode: 'مسار الكاميرا',
+      cam_systematic: 'منهجي',
+      cam_free: 'حر',
+      overview_btn: 'نظرة عامة من الأعلى',
+      mgmt_section_title: 'إدارة المكتبة',
+      miniature_btn: 'الخريطة المصغرة وحقيبة الرفوف',
+      bag_count_suffix: 'في الحقيبة',
+      terminal_btn: 'محطة البيانات (SQL / JSON)',
+      add_book_btn: 'إضافة كتاب جديد',
+      shelves_cat_btn: 'الرفوف والتصنيفات',
+      room_dims_btn: 'أبعاد الغرفة',
+      appearance_btn: 'استوديو الألوان والخامات (Steel / Wood / Roof / Walls)',
+      studio_tag: 'استوديو',
+      jump_cat_title: 'الانتقال إلى الأقسام',
+      put_back: 'إرجاع',
+      move_book: 'نقل',
+      issue_book: 'إعارة',
+      status_on_shelf: 'على الرف',
+      status_floor_stack: 'كومة الزاوية الأرضية',
+      status_wall_shelf: 'رف الجدار',
+      book_location_label: 'الموقع الدقيق',
+      floor_stack_loc: 'الزاوية الأمامية اليمنى (الأرضية)',
+      floor_stack_short: 'كومة الزاوية',
+      wall_shelf_loc: 'رف الجدار الأيمن المعلق',
+      wall_shelf_short: 'رف الجدار',
+      tier_prefix: 'طابق',
+      moving_to_suffix: '...',
+      no_desc: 'لا يوجد وصف.',
+      slot_prefix: 'خانة',
+      rack_1: 'الرف 1 (أسفل)',
+      rack_2: 'الرف 2 (منخفض)',
+      rack_3: 'الرف 3 (وسط)',
+      rack_4: 'الرف 4 (علوي)',
+      rack_5: 'الرف 5 (أعلى)',
+      admin_add_title: 'إضافة كتاب جديد',
+      admin_add_subtitle: 'أدخل التفاصيل لإضافة الكتاب في 3D',
+      tab_new_book: 'كتاب جديد',
+      tab_manage_books: 'كتب المكتبة',
+      tab_shelves: 'الرفوف والأقسام',
+      form_book_title: 'عنوان الكتاب *',
+      form_book_author: 'المؤلف *',
+      form_book_barcode: 'الباركود *',
+      form_book_category: 'التصنيف *',
+      form_book_color: 'لون الغلاف',
+      form_book_year: 'سنة النشر',
+      form_custom_place: 'تخصيص الموقع على الرف',
+      lbl_face: 'الجهة',
+      lbl_rack: 'مستوى الرف',
+      lbl_bay: 'القسم',
+      lbl_slot: 'الخانة (1-15)',
+      opt_auto: 'تلقائي',
+      opt_front: 'أمامي',
+      opt_back: 'خلفي',
+      btn_create_book: 'إنشاء الكتاب في 3D',
+      col_book: 'الكتاب',
+      col_title: 'العنوان',
+      col_author: 'المؤلف',
+      col_category: 'القسم',
+      col_barcode: 'الباركود',
+      col_location: 'الموقع',
+      col_action: 'إجراء',
+      col_shelf_row: 'صف الرفوف',
+      col_cur_cat: 'القسم الحالي',
+      col_assign_cat: 'تعيين قسم',
+      col_books: 'الكتب',
+      lbl_categories: 'تصنيفات',
+      lbl_shelves_total: 'رفوف (17 صفاً)',
+      btn_new_cat: '+ قسم جديد',
+      wing_all: 'كل الرفوف',
+      wing_left: 'الجناح الأيسر',
+      wing_right: 'الجناح الأيمن',
+      wing_left_short: 'يسار',
+      wing_right_short: 'يمين',
+      current_cats_title: 'الأقسام الحالية',
+      edit_loc_title: 'تغيير مكان الكتاب',
+      edit_loc_sub: 'اختر الرف والخانة الجديدة',
+      btn_move_submit: 'نقل للموقع الجديد',
+      add_cat_title: 'قسم جديد',
+      add_cat_sub: 'إنشاء قسم وتعيينه للرفوف',
+      btn_create_cat: 'إنشاء القسم',
+      room_modal_title: 'أبعاد الغرفة',
+      room_modal_subtitle: 'تعديل الطول والعرض والارتفاع',
+      reset: 'إعادة ضبط',
+      save: 'حفظ وإنهاء',
+      mini_title: 'الخريطة المصغرة وحقيبة الرفوف',
+      mini_subtitle: 'إخفاء الرفوف في الحقيبة أو إعادة ترتيب مواقعها',
+      mini_mode_hide: 'إخفاء في الحقيبة',
+      mini_mode_swap: 'تبديل / إعادة ترتيب',
+      mini_mode_view: 'عرض ثلاثي الأبعاد',
+      mini_hint_hide: 'انقر على أي رف لإخفائه في الحقيبة',
+      mini_hint_swap_pick1: 'اختر الرف الأول للتبديل',
+      mini_hint_swap_pick2: 'اختر الموقع الثاني للتبديل',
+      mini_hint_place_bag: 'اختر موقعاً في الخريطة لوضع الرف',
+      mini_hint_view: 'انقر على الرف لعرضه',
+      bag_dock_title: 'حقيبة التخزين (الرفوف المخفية)',
+      bag_empty: 'الحقيبة فارغة — جميع الرفوف مرئية',
+      bag_restore_orig: '↩️ استعادة المكان',
+      bag_place_other: '📍 وضع في مكان آخر',
+      mini_restore_all: 'استعادة الكل وإعادة الضبط',
+      done: 'تم',
+      floating_bag_label: 'الحقيبة',
+      inline_typing_hint: '⌨️ اكتب على الملصق مباشرة • Enter للحفظ • Esc للإلغاء',
+      bottom_helper: 'اسحب للنظر • انقر على الملصق للكتابة مباشرة • انقر على الأرض للمشي',
+      ms_title: 'استوديو الألوان والخامات',
+      ms_subtitle: 'تخصيص الحديد والخشب والسقف وطلاء الجدران',
+      ms_grp_room: 'الرفوف والجدران والبلاط',
+      ms_grp_ceiling: 'عناصر السقف (كل عنصر منفرد)',
+      ms_part_steel: 'حديد',
+      ms_part_wood: 'خشب',
+      ms_part_walls: 'جدران',
+      ms_part_floor: 'البلاط',
+      ms_part_cslab: 'السقف',
+      ms_part_cbeams: 'العوارض',
+      ms_part_cled: 'شريط LED',
+      ms_part_cbezel: 'الإطار',
+      ms_part_cbulbs: 'الإضاءة',
+      ms_textures_label: 'اختر خامة أو ارفع صورة',
+      ms_upload_btn: 'رفع خامة خاصة',
+      ms_custom_active: 'تم تطبيق خامة خاصة',
+      ms_remove_tex: 'إزالة',
+      ms_saturation: 'التشبع اللوني',
+      ms_contrast: 'التباين',
+      ms_brightness: 'السطوع',
+      ms_color_grade: 'تدرج اللون',
+      ms_grade_mix: 'نسبة التدرج',
+      ms_reset_part: 'إعادة ضبط الجزء',
+      ms_reset_all: 'إعادة ضبط الكل',
+      found_books_suffix: 'كتب تم العثور عليها',
+      no_books_found: 'لم يتم العثور على كتب',
+      all_cats_pill: 'الكل',
+      add_cat_chip: '+ قسم',
+      blank_label: 'فارغ',
+      units_label: 'وحدات',
+      books_word: 'كتب',
+      view_3d_btn: 'عرض 3D',
+      change_btn: 'نقل',
+      alert_issued: 'تمت إعارة الكتاب بنجاح!',
+      confirm_delete: 'هل أنت متأكد من إزالة هذا الكتاب؟'
+    },
+    hi: {
+      loading_title: 'C.H. मेमोरियल लाइब्रेरी लोड हो रही है...',
+      loading_status: 'शेल्फ और किताबें तैयार हो रही हैं...',
+      app_title: 'C.H. मेमोरियल',
+      app_subtitle: 'LIBRARY',
+      entrance_eyebrow: 'C.H. मुहम्मद कोया',
+      entrance_hero_line1: 'C.H. मेमोरियल',
+      entrance_hero_line2: 'लाइब्रेरी',
+      entrance_brand: 'C.H. मेमोरियल लाइब्रेरी',
+      entrance_enter: 'लाइब्रेरी में प्रवेश करें',
+      plaque_back_hint: '← प्रवेश द्वार पर वापस जाएं',
+      stats_books_word: 'किताबें',
+      stats_collections_word: 'संग्रह',
+      search_placeholder: 'किताब या लेखक खोजें...',
+      search_hint: 'किताब तक जाने के लिए क्लिक करें',
+      clear_btn: 'साफ़ करें',
+      menu_title: 'मेनू और सेटिंग्स',
+      drawer_title: 'मेनू और सेटिंग्स',
+      drawer_subtitle: 'C.H. मेमोरियल लाइब्रेरी नियंत्रण',
+      close: 'बंद करें',
+      cancel: 'रद्द करें',
+      lang_section_title: 'भाषा चुनें (Language)',
+      nav_section_title: 'नेविगेशन और कैमरा',
+      door_toggle: 'दरवाज़ा खोलें / बंद करें',
+      header_exit_btn: 'बाहर जाएं',
+      header_exit_title: 'प्रवेश द्वार पर वापस जाएं',
+      door_open: 'खोलें',
+      door_close: 'बंद करें',
+      cam_path_mode: 'कैमरा मोड',
+      cam_systematic: 'सिस्टमैटिक',
+      cam_free: 'फ्री फ्लाइट',
+      overview_btn: 'ऊपर से देखें (Overview)',
+      mgmt_section_title: 'लाइब्रेरी प्रबंधन',
+      miniature_btn: 'मिनी मैप और शेल्फ बैग',
+      bag_count_suffix: 'बैग में',
+      terminal_btn: 'डेटा टर्मिनल (SQL / Data)',
+      add_book_btn: 'नई किताब जोड़ें',
+      shelves_cat_btn: 'शेल्फ और श्रेणियाँ',
+      room_dims_btn: 'कमरे का आकार (W, L, H)',
+      appearance_btn: 'मटेरियल स्टूडियो (Steel / Wood / Roof / Walls)',
+      studio_tag: 'स्टूडियो',
+      jump_cat_title: 'श्रेणियों पर जाएं',
+      put_back: 'वापस रखें',
+      move_book: 'स्थान बदलें',
+      issue_book: 'इशू करें',
+      status_on_shelf: 'शेल्फ पर',
+      status_floor_stack: 'कोने का ढेर (Floor Stack)',
+      status_wall_shelf: 'वॉल शेल्फ (Wall Shelf)',
+      book_location_label: 'सटीक स्थान',
+      floor_stack_loc: 'आगे-दाएं कोने का फर्श',
+      floor_stack_short: 'कोने का फर्श',
+      wall_shelf_loc: 'दाईं दीवार की शेल्फ',
+      wall_shelf_short: 'वॉल शेल्फ',
+      tier_prefix: 'टियर',
+      moving_to_suffix: 'की ओर जा रहा है...',
+      no_desc: 'विवरण उपलब्ध नहीं है।',
+      slot_prefix: 'स्लॉट',
+      rack_1: 'रैक 1 (नीचे)',
+      rack_2: 'रैक 2 (निचला मध्य)',
+      rack_3: 'रैक 3 (मध्य)',
+      rack_4: 'रैक 4 (ऊपरी मध्य)',
+      rack_5: 'रैक 5 (शीर्ष)',
+      admin_add_title: 'नई किताब जोड़ें',
+      tab_new_book: 'नई किताब',
+      tab_manage_books: 'लाइब्रेरी किताबें',
+      tab_shelves: 'शेल्फ और श्रेणियाँ',
+      opt_front: 'सामने (Front)',
+      opt_back: 'पीछे (Back)',
+      wing_all: 'सभी शेल्फ',
+      wing_left: 'बायां विंग',
+      wing_right: 'दायां विंग',
+      wing_left_short: 'बायाँ',
+      wing_right_short: 'दायाँ',
+      room_modal_title: 'कमरे का आकार (W, L, H)',
+      reset: 'रीसेट करें',
+      save: 'सेव और पूर्ण',
+      mini_title: 'मिनी लाइब्रेरी और शेल्फ बैग',
+      mini_mode_hide: 'बैग में छिपाएं',
+      mini_mode_swap: 'स्थान बदलें (Reorder)',
+      mini_mode_view: '3D में देखें',
+      bag_dock_title: 'स्टोरेज बैग (छिपी शेल्फ)',
+      bag_empty: 'बैग खाली है — सभी शेल्फ दिख रही हैं',
+      bag_restore_orig: '↩️ पुरानी जगह रखें',
+      bag_place_other: '📍 नई जगह रखें',
+      mini_restore_all: 'सब वापस रखें (Restore All)',
+      done: 'पूर्ण',
+      floating_bag_label: 'बैग',
+      inline_typing_hint: '⌨️ स्टिकर पर सीधे टाइप करें • सेव: Enter • रद्द: Esc',
+      bottom_helper: 'घूमने के लिए ड्रैग करें • टाइप करने के लिए स्टिकर पर क्लिक करें • चलने के लिए फर्श पर क्लिक करें',
+      ms_title: 'मटेरियल ग्रेडिंग और टेक्सचर स्टूडियो',
+      ms_subtitle: 'स्टील, लकड़ी, छत और दीवार के रंग व टेक्सचर अलग-अलग नियंत्रित करें',
+      ms_grp_room: 'शेल्फ, दीवार और टाइल्स',
+      ms_grp_ceiling: 'छत के हिस्से (अलग-अलग)',
+      ms_part_steel: 'स्टील',
+      ms_part_wood: 'लकड़ी',
+      ms_part_walls: 'दीवार',
+      ms_part_floor: 'टाइल्स',
+      ms_part_cslab: 'छत बेस',
+      ms_part_cbeams: 'बीम',
+      ms_part_cled: 'LED पट्टी',
+      ms_part_cbezel: 'लाइट रिंग',
+      ms_part_cbulbs: 'बल्ब / रोशनी',
+      ms_textures_label: 'टेक्सचर चुनें या नया जोड़ें',
+      ms_upload_btn: 'कस्टम टेक्सचर अपलोड',
+      ms_custom_active: 'कस्टम टेक्सचर सक्रिय',
+      ms_remove_tex: 'हटाएँ',
+      ms_saturation: 'सैचुरेशन (Saturation)',
+      ms_contrast: 'कॉन्ट्रास्ट (Contrast)',
+      ms_brightness: 'चमक (Brightness)',
+      ms_color_grade: 'कलर ग्रेड',
+      ms_grade_mix: 'तीव्रता (Intensity)',
+      ms_reset_part: 'यह हिस्सा रीसेट',
+      ms_reset_all: 'सभी डिफ़ॉल्ट करें',
+      found_books_suffix: 'किताबें मिलीं',
+      no_books_found: 'कोई किताब नहीं मिली',
+      all_cats_pill: 'सभी (All)',
+      add_cat_chip: '+ श्रेणी',
+      blank_label: 'खाली',
+      units_label: 'यूनिट',
+      books_word: 'किताबें',
+      view_3d_btn: '3D दृश्य',
+      change_btn: 'बदलें',
+      alert_issued: 'किताब सफलतापूर्वक इशू हो गई!',
+      confirm_delete: 'क्या आप इस किताब को हटाना चाहते हैं?'
+    },
+    ta: {
+      loading_title: 'C.H. நினைவு நூலகம் ஏற்றப்படுகிறது...',
+      loading_status: 'ஷெல்ஃப்கள் மற்றும் புத்தகங்கள் தயாராகின்றன...',
+      app_title: 'C.H. மெமோரியல்',
+      app_subtitle: 'LIBRARY',
+      entrance_eyebrow: 'C.H. முஹம்மது கோயா',
+      entrance_hero_line1: 'C.H. மெமோரியல்',
+      entrance_hero_line2: 'நூலகம்',
+      entrance_brand: 'C.H. நினைவு நூலகம்',
+      entrance_enter: 'நூலகத்திற்குள் செல்லவும்',
+      plaque_back_hint: '← நுழைவாயிலுக்குத் திரும்பு',
+      stats_books_word: 'புத்தகங்கள்',
+      stats_collections_word: 'பிரிவுகள்',
+      search_placeholder: 'புத்தகம் அல்லது ஆசிரியரைத் தேடவும்...',
+      search_hint: 'புத்தகத்திற்குச் செல்ல கிளிக் செய்யவும்',
+      clear_btn: 'அழி',
+      menu_title: 'மெனு & அமைப்புகள்',
+      drawer_title: 'மெனு & அமைப்புகள்',
+      drawer_subtitle: 'C.H. நினைவு நூலகக் கட்டுப்பாடுகள்',
+      close: 'மூடு',
+      cancel: 'ரத்து',
+      lang_section_title: 'மொழியைத் தேர்ந்தெடுக்கவும் (Language)',
+      nav_section_title: 'வழிசெலுத்தல் & கேமரா',
+      door_toggle: 'கதவைத் திற / மூடு',
+      header_exit_btn: 'வெளியேறு',
+      header_exit_title: 'நுழைவாயிலுக்குத் திரும்பு',
+      door_open: 'திற',
+      door_close: 'மூடு',
+      cam_path_mode: 'கேமரா முறை',
+      cam_systematic: 'முறையான',
+      cam_free: 'சுதந்திரமான',
+      overview_btn: 'மேல் பார்வை (Overview)',
+      mgmt_section_title: 'நூலக மேலாண்மை',
+      miniature_btn: 'மினி வரைபடம் & ஷெல்ஃப் பை',
+      bag_count_suffix: 'பையில்',
+      terminal_btn: 'டேட்டா டெர்மினல்',
+      add_book_btn: 'புதிய புத்தகம் சேர்',
+      shelves_cat_btn: 'ஷெல்ஃப் & பிரிவுகள்',
+      room_dims_btn: 'அறை அளவுகள்',
+      appearance_btn: 'நிறம் & டெக்ஸ்சர் ஸ்டுடியோ (Steel / Wood / Roof / Walls)',
+      studio_tag: 'ஸ்டுடியோ',
+      jump_cat_title: 'பிரிவுகளுக்குச் செல்',
+      put_back: 'திரும்ப வை',
+      move_book: 'இடம் மாற்று',
+      issue_book: 'வழங்கு',
+      status_on_shelf: 'ஷெல்ஃபில்',
+      status_floor_stack: 'மூலைத் தரை அடுக்கு',
+      status_wall_shelf: 'சுவர் ஷெல்ஃப்',
+      book_location_label: 'சரியான இடம்',
+      floor_stack_loc: 'முன்-வலது மூலைத் தரை',
+      floor_stack_short: 'மூலைத் தரை',
+      wall_shelf_loc: 'வலது சுவரில் பொருத்திய ஷெல்ஃப்',
+      wall_shelf_short: 'சுவர் ஷெல்ஃப்',
+      tier_prefix: 'அடுக்கு',
+      moving_to_suffix: '...',
+      no_desc: 'விவரம் இல்லை.',
+      slot_prefix: 'இடம்',
+      rack_1: 'ரேக் 1 (கீழ்)',
+      rack_2: 'ரேக் 2',
+      rack_3: 'ரேக் 3 (நடு)',
+      rack_4: 'ரேக் 4',
+      rack_5: 'ரேக் 5 (மேல்)',
+      admin_add_title: 'புதிய புத்தகம் சேர்க்க',
+      tab_new_book: 'புதிய புத்தகம்',
+      tab_manage_books: 'நூலக புத்தகங்கள்',
+      tab_shelves: 'ஷெல்ஃப் & பிரிவுகள்',
+      opt_front: 'முன்பக்கம்',
+      opt_back: 'பின்பக்கம்',
+      wing_all: 'அனைத்து ஷெல்ஃப்களும்',
+      wing_left: 'இடது பக்கம்',
+      wing_right: 'வலது பக்கம்',
+      wing_left_short: 'இடது',
+      wing_right_short: 'வலது',
+      room_modal_title: 'அறை அளவுகள்',
+      reset: 'மீட்டமை',
+      save: 'சேமி & முடி',
+      mini_title: 'மினி நூலகம் & ஷெல்ஃப் பை',
+      mini_mode_hide: 'பையில் மறை',
+      mini_mode_swap: 'இடம் மாற்று (Reorder)',
+      mini_mode_view: '3D-யில் பார்',
+      bag_dock_title: 'சேமிப்புப் பை (மறைக்கப்பட்டவை)',
+      bag_empty: 'பை காலியாக உள்ளது',
+      bag_restore_orig: '↩️ பழைய இடம்',
+      bag_place_other: '📍 வேறு இடம்',
+      mini_restore_all: 'அனைத்தையும் மீட்டமை (Restore All)',
+      done: 'முடிந்தது',
+      floating_bag_label: 'பை',
+      inline_typing_hint: '⌨️ ஸ்டிக்கரில் நேரடியாக டைப் செய்யவும் • Enter = சேமி • Esc = ரத்து',
+      bottom_helper: 'சுற்றிப் பார்க்க இழுக்கவும் • ஸ்டிக்கரைத் தொட்டு டைப் செய்யவும் • நடக்க தரையைத் தொடவும்',
+      ms_title: 'நிறம் & டெக்ஸ்சர் ஸ்டுடியோ',
+      ms_subtitle: 'எஃகு, மரம், கூரை மற்றும் சுவரின் நிறம் மற்றும் டெக்ஸ்சரை மாற்றவும்',
+      ms_grp_room: 'ஷெல்ஃப், சுவர் & தரை டைல்ஸ்',
+      ms_grp_ceiling: 'சீலிங் பகுதிகள் (தனித்தனியாக)',
+      ms_part_steel: 'எஃகு',
+      ms_part_wood: 'மரம்',
+      ms_part_walls: 'சுவர்',
+      ms_part_floor: 'டைல்ஸ்',
+      ms_part_cslab: 'கூரை தளம்',
+      ms_part_cbeams: 'பீம்கள்',
+      ms_part_cled: 'LED பட்டை',
+      ms_part_cbezel: 'லைட் வளையம்',
+      ms_part_cbulbs: 'பல்ப்/ஒளி',
+      ms_textures_label: 'டெக்ஸ்சர் தேர்வு அல்லது பதிவேற்றம்',
+      ms_upload_btn: 'புதிய டெக்ஸ்சர் சேர்',
+      ms_custom_active: 'சொந்த டெக்ஸ்சர் செயலில்',
+      ms_remove_tex: 'நீக்கு',
+      ms_saturation: 'நிற செறிவு (Saturation)',
+      ms_contrast: 'மாறுபாடு (Contrast)',
+      ms_brightness: 'ஒளிர்வு (Brightness)',
+      ms_color_grade: 'நிற தரம்',
+      ms_grade_mix: 'அளவு (Intensity)',
+      ms_reset_part: 'பகுதியை மீட்டமை',
+      ms_reset_all: 'அனைத்தும் இயல்புநிலை',
+      found_books_suffix: 'புத்தகங்கள் கிடைத்தன',
+      no_books_found: 'பொருத்தமான புத்தகங்கள் இல்லை',
+      all_cats_pill: 'அனைத்தும்',
+      add_cat_chip: '+ பிரிவு',
+      blank_label: 'காலி',
+      units_label: 'யூனிட்கள்',
+      books_word: 'புத்தகங்கள்',
+      view_3d_btn: '3D பார்வை',
+      change_btn: 'மாற்று',
+      alert_issued: 'புத்தகம் வெற்றிகரமாக வழங்கப்பட்டது!',
+      confirm_delete: 'இந்தப் புத்தகத்தை நீக்க வேண்டுமா?'
     }
+  };
 
-    performSearch(query);
-  });
+  function t(key) {
+    const lang = state.lang || 'ml';
+    return (I18N[lang] && I18N[lang][key]) || I18N.en[key] || I18N.ml[key] || key;
+  }
+  window.t = t;
 
-  clearBtn.addEventListener('click', () => {
-    searchInput.value = '';
-    clearBtn.style.display = 'none';
-    searchDropdown.style.display = 'none';
-  });
-
-  // Close search dropdown on outside click
-  document.addEventListener('click', (e) => {
-    if (!e.target.closest('.search-section')) {
-      searchDropdown.style.display = 'none';
-    }
-  });
-
-  // Language Switcher (ML / EN) - Matches user screenshot
+  // Language Switcher (ML / EN / AR / HI / TA across whole app)
   function setLanguage(lang) {
+    if (!I18N[lang]) lang = 'ml';
     state.lang = lang;
     localStorage.setItem('smart_lib_lang', lang);
+    document.documentElement.lang = lang;
 
     const mlBtn = document.getElementById('lang-ml-btn');
     const enBtn = document.getElementById('lang-en-btn');
     if (mlBtn && enBtn) {
-      if (lang === 'en') {
-        enBtn.classList.add('active');
-        mlBtn.classList.remove('active');
-      } else {
-        mlBtn.classList.add('active');
-        enBtn.classList.remove('active');
-      }
+      mlBtn.classList.toggle('active', lang === 'ml');
+      enBtn.classList.toggle('active', lang === 'en');
     }
+
+    const entranceSel = document.getElementById('entrance-lang-select');
+    const drawerSel = document.getElementById('drawer-lang-select');
+    if (entranceSel) entranceSel.value = lang;
+    if (drawerSel) drawerSel.value = lang;
 
     const brandText = document.getElementById('entrance-brand-text');
     const enterText = document.getElementById('entrance-enter-text');
-    if (brandText) {
-      brandText.textContent = lang === 'en' ? '3D Smart Library' : '3D സ്മാർട്ട് ലൈബ്രറി';
+    if (brandText) brandText.textContent = t('entrance_brand');
+    if (enterText) enterText.textContent = t('entrance_enter');
+
+    document.querySelectorAll('[data-i18n]').forEach(el => {
+      const k = el.getAttribute('data-i18n');
+      if (k) el.textContent = t(k);
+    });
+    document.querySelectorAll('[data-i18n-placeholder]').forEach(el => {
+      const k = el.getAttribute('data-i18n-placeholder');
+      if (k) el.placeholder = t(k);
+    });
+    document.querySelectorAll('[data-i18n-title]').forEach(el => {
+      const k = el.getAttribute('data-i18n-title');
+      if (k) el.title = t(k);
+    });
+
+    updateBagCountersUI();
+    updateDoorButtonUI();
+    updateEntranceStatsUI();
+    if (typeof updateCameraModeUI === 'function') updateCameraModeUI();
+    if (typeof renderCategoryPills === 'function') renderCategoryPills();
+    if (typeof populateCategorySelect === 'function') populateCategorySelect();
+    if (typeof populateDrawerCategories === 'function') populateDrawerCategories();
+    if (state.focusedBookMesh && document.getElementById('book-inspect-card')?.style.display !== 'none') {
+      showBookInspectCard(state.focusedBookMesh.userData.book, state.focusedBookMesh.userData.slot);
     }
-    if (enterText) {
-      enterText.textContent = lang === 'en' ? 'Enter Library' : 'ലൈബ്രറിയിൽ പ്രവേശിക്കുക';
+    if (document.getElementById('admin-modal')?.style.display === 'flex') {
+      if (typeof renderManageBooksTable === 'function') renderManageBooksTable();
+      if (typeof renderShelvesTable === 'function') renderShelvesTable();
+    }
+    if (document.getElementById('miniature-library-modal')?.style.display === 'flex') {
+      renderMiniatureFloorMap();
+    }
+    if (document.getElementById('material-studio-modal')?.style.display === 'flex' && typeof renderMaterialPresets === 'function') {
+      renderMaterialPresets();
     }
   }
+  window.setLanguage = setLanguage;
 
   addSafeListener('lang-ml-btn', 'click', () => {
     sfx.playClick();
@@ -2276,28 +4613,82 @@ function setupEventListeners() {
     sfx.playClick();
     setLanguage('en');
   });
+  const entranceLangSel = document.getElementById('entrance-lang-select');
+  if (entranceLangSel) {
+    entranceLangSel.addEventListener('change', (e) => {
+      sfx.playClick();
+      setLanguage(e.target.value);
+    });
+  }
+  const drawerLangSel = document.getElementById('drawer-lang-select');
+  if (drawerLangSel) {
+    drawerLangSel.addEventListener('change', (e) => {
+      sfx.playClick();
+      setLanguage(e.target.value);
+    });
+  }
 
-  const savedLang = localStorage.getItem('smart_lib_lang') || 'en';
+  const savedLang = localStorage.getItem('smart_lib_lang') || 'ml';
   setLanguage(savedLang);
 
-  // Entrance Gate Enter Button
-  addSafeListener('gate-enter-btn', 'click', () => {
+  // Entrance Gate: clicking plaque zooms up close/out; clicking anywhere else straightens, opens door & enters
+  addSafeListener('gate-enter-btn', 'click', (e) => {
+    e.stopPropagation();
     openDoorAndEnter();
   });
+  addSafeListener('plaque-back-hint', 'click', (e) => {
+    e.stopPropagation();
+    zoomOutFromPlaque();
+  });
+  addSafeListener('entrance-gate-overlay', 'click', (e) => {
+    if (document.body.classList.contains('at-entrance') && !isDoorOpen) {
+      handleEntrancePointerClick(e.clientX, e.clientY);
+    }
+  });
+  addSafeListener('header-exit-btn', 'click', () => {
+    sfx.playClick();
+    if (state.focusedBookMesh) putBackBook(false);
+    closeDoorAndExit();
+  });
+
+  // On-screen walk navigation pad buttons
+  const bindWalkBtn = (id, key) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const start = (e) => { e.preventDefault(); walkKeys[key] = true; };
+    const stop = (e) => { e.preventDefault(); walkKeys[key] = false; };
+    el.addEventListener('pointerdown', start);
+    el.addEventListener('pointerup', stop);
+    el.addEventListener('pointerleave', stop);
+    el.addEventListener('pointercancel', stop);
+  };
+  bindWalkBtn('walk-forward-btn', 'forward');
+  bindWalkBtn('walk-backward-btn', 'backward');
+  bindWalkBtn('walk-left-btn', 'left');
+  bindWalkBtn('walk-right-btn', 'right');
 
   // Camera Action Buttons
   function updateCameraModeUI() {
+    const drawerStatus = document.getElementById('drawer-camera-mode-status');
+    const modeLabel = state.cameraMode === 'systematic'
+      ? (window.t ? window.t('cam_systematic') : 'സിസ്റ്റമാറ്റിക്')
+      : (window.t ? window.t('cam_free') : 'ഫ്രീ ഫ്ലൈറ്റ്');
+    if (drawerStatus) drawerStatus.textContent = modeLabel;
+
     const btn = document.getElementById('camera-mode-btn');
     const label = document.getElementById('camera-mode-label');
     if (!btn || !label) return;
     if (state.cameraMode === 'systematic') {
-      label.textContent = 'സിസ്റ്റമാറ്റിക് പാത്ത്';
-      btn.title = 'നിലവിൽ: സിസ്റ്റമാറ്റിക് പാത്ത് (നടപ്പുവഴിയിലൂടെ കൃത്യമായ പാത). മാറ്റാൻ ക്ലിക്ക് ചെയ്യുക.';
-      btn.innerHTML = '<i data-lucide="footprints"></i><span id="camera-mode-label">സിസ്റ്റമാറ്റിക് പാത്ത്</span>';
+      label.textContent = modeLabel;
+      btn.title = modeLabel;
+      btn.innerHTML = `<i data-lucide="footprints"></i><span id="camera-mode-label">${modeLabel}</span>`;
     } else {
-      label.textContent = 'ഫ്രീ ഫ്ലൈറ്റ്';
-      btn.title = 'നിലവിൽ: ഫ്രീ ഫ്ലൈറ്റ് (നേരിട്ടുള്ള സ്മൂത്ത് ഫ്ലൈറ്റ്). മാറ്റാൻ ക്ലിക്ക് ചെയ്യുക.';
-      btn.innerHTML = '<i data-lucide="zap"></i><span id="camera-mode-label">ഫ്രീ ഫ്ലൈറ്റ്</span>';
+      label.textContent = modeLabel;
+      btn.title = modeLabel;
+      btn.innerHTML = `<i data-lucide="zap"></i><span id="camera-mode-label">${modeLabel}</span>`;
+    }
+    if (window.applyCameraControlMode) {
+      window.applyCameraControlMode();
     }
     if (window.lucide && window.lucide.createIcons) {
       try { lucide.createIcons(); } catch (e) { }
@@ -2356,6 +4747,12 @@ function setupEventListeners() {
     closeDrawer();
   });
 
+  addSafeListener('drawer-miniature-btn', 'click', () => {
+    sfx.playClick();
+    openMiniatureLibraryModal();
+    closeDrawer();
+  });
+
   addSafeListener('drawer-terminal-btn', 'click', () => {
     sfx.playClick();
     openDataTerminalModal();
@@ -2402,6 +4799,12 @@ function setupEventListeners() {
     closeDrawer();
   });
 
+  addSafeListener('drawer-appearance-btn', 'click', () => {
+    sfx.playClick();
+    if (typeof openMaterialStudioModal === 'function') openMaterialStudioModal();
+    closeDrawer();
+  });
+
   // Room Wall Sliders
   const wallDistSlider = document.getElementById('wall-distance-slider');
   const wallLengthSlider = document.getElementById('wall-length-slider');
@@ -2429,6 +4832,9 @@ function setupEventListeners() {
   addSafeListener('done-room-modal-btn', 'click', () => {
     const roomModal = document.getElementById('room-settings-modal');
     if (roomModal) roomModal.style.display = 'none';
+  });
+  addSafeListener('reset-room-modal-btn', 'click', () => {
+    resetRoomDimensions();
   });
 
   // Data Terminal Modal listeners
@@ -2605,7 +5011,8 @@ function setupEventListeners() {
   addSafeListener('issue-btn', 'click', () => {
     sfx.playClick();
     if (state.focusedBookMesh && state.focusedBookMesh.userData.book) {
-      alert(`"${state.focusedBookMesh.userData.book.title}" വിജയകരമായി ഇഷ്യൂ ചെയ്തു!`);
+      const msg = window.t ? window.t('alert_issued') : 'Issued!';
+      alert(`"${state.focusedBookMesh.userData.book.title}" — ${msg}`);
     }
     putBackBook(true);
   });
@@ -2761,6 +5168,7 @@ function setupEventListeners() {
     closeShelfInspectBtn.addEventListener('click', () => {
       document.getElementById('shelf-inspect-card').style.display = 'none';
       state.inspectedShelf = null;
+      highlightActiveShelf(null);
     });
   }
 
@@ -2787,38 +5195,80 @@ function setupEventListeners() {
       if (!state.inspectedShelf) return;
       const shelf = state.inspectedShelf;
       const isSplit = modeSplitRadio && modeSplitRadio.checked;
+      const activeFace = state.inspectedFace === 'back' ? 'back' : 'front';
 
       let singleCatId = document.getElementById('shelf-quick-cat-select').value;
-      const frontCatId = document.getElementById('shelf-front-cat-select') ? document.getElementById('shelf-front-cat-select').value : singleCatId;
-      const backCatId = document.getElementById('shelf-back-cat-select') ? document.getElementById('shelf-back-cat-select').value : singleCatId;
+      let frontCatId = document.getElementById('shelf-front-cat-select') ? document.getElementById('shelf-front-cat-select').value : singleCatId;
+      let backCatId = document.getElementById('shelf-back-cat-select') ? document.getElementById('shelf-back-cat-select').value : singleCatId;
 
       const customNameInput = document.getElementById('shelf-cat-custom-name');
       const customName = customNameInput ? customNameInput.value.trim() : '';
 
-      if (customName && !isSplit) {
-        let found = state.categories.find(c => c.name.toLowerCase() === customName.toLowerCase());
-        if (!found) {
-          const newId = 'cat_' + Date.now();
-          found = {
-            id: newId,
-            name: customName,
-            color: '#38bdf8',
-            side: shelf.side,
-            rows: [shelf.row]
-          };
-          state.categories.push(found);
-          populateCategorySelect();
-          populateDrawerCategories();
+      if (isSplit) {
+        if (activeFace === 'back') {
+          shelf.custom_sticker_back = customName;
+        } else {
+          shelf.custom_sticker_front = customName;
         }
-        singleCatId = found.id;
+        shelf.custom_sticker_text = '';
+
+        // If user typed custom text and active face dropdown is blank, auto-match or create category
+        const activeFaceCatId = activeFace === 'back' ? backCatId : frontCatId;
+        if (customName && !activeFaceCatId) {
+          const singleLineName = customName.replace(/\s*\n\s*/g, ' ').trim();
+          let found = state.categories.find(c =>
+            c.name.toLowerCase() === singleLineName.toLowerCase() ||
+            singleLineName.toLowerCase().includes(c.id.toLowerCase())
+          );
+          if (!found) {
+            const newId = 'cat_' + Date.now();
+            found = {
+              id: newId,
+              name: singleLineName,
+              color: '#38bdf8',
+              side: shelf.side,
+              rows: [shelf.row],
+              diagram_number: activeFace === 'back' ? shelf.diagram_back : shelf.diagram_front
+            };
+            state.categories.push(found);
+            populateCategorySelect();
+            populateDrawerCategories();
+          }
+          if (activeFace === 'back') backCatId = found.id;
+          else frontCatId = found.id;
+        }
+      } else {
+        shelf.custom_sticker_text = customName;
+        if (customName) {
+          const singleLineName = customName.replace(/\s*\n\s*/g, ' ').trim();
+          let found = state.categories.find(c =>
+            c.name.toLowerCase() === singleLineName.toLowerCase() ||
+            c.name.toLowerCase().includes(singleLineName.toLowerCase()) ||
+            singleLineName.toLowerCase().includes(c.id.toLowerCase())
+          );
+          if (!found) {
+            const newId = 'cat_' + Date.now();
+            found = {
+              id: newId,
+              name: singleLineName,
+              color: '#38bdf8',
+              side: shelf.side,
+              rows: [shelf.row]
+            };
+            state.categories.push(found);
+            populateCategorySelect();
+            populateDrawerCategories();
+          }
+          singleCatId = found.id;
+        }
       }
 
       shelf.category_mode = isSplit ? 'split' : 'single';
-      shelf.category = singleCatId;
+      shelf.category = isSplit ? (frontCatId || backCatId || '') : singleCatId;
       shelf.category_front = frontCatId;
       shelf.category_back = backCatId;
 
-      sfx.playClick();
+      sfx.playSuccess();
 
       try {
         await fetch('/api/shelves/category', {
@@ -2829,7 +5279,10 @@ function setupEventListeners() {
             categoryMode: shelf.category_mode,
             categoryId: shelf.category,
             categoryFront: shelf.category_front,
-            categoryBack: shelf.category_back
+            categoryBack: shelf.category_back,
+            customStickerText: shelf.custom_sticker_text,
+            customStickerFront: shelf.custom_sticker_front,
+            customStickerBack: shelf.custom_sticker_back
           })
         });
       } catch (err) {
@@ -2837,8 +5290,11 @@ function setupEventListeners() {
       }
 
       rebuildAll3DBooks();
+      rebuild3DCategorySigns();
+      renderCategoryPills();
       renderShelvesTable();
       document.getElementById('shelf-inspect-card').style.display = 'none';
+      highlightActiveShelf(null);
     });
   }
 
@@ -2848,6 +5304,7 @@ function setupEventListeners() {
       if (!state.inspectedShelf) return;
       const shelf = state.inspectedShelf;
       document.getElementById('shelf-inspect-card').style.display = 'none';
+      highlightActiveShelf(null);
       adminModal.style.display = 'flex';
       document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
       document.querySelector('.tab-btn[data-tab="form"]').classList.add('active');
@@ -2861,6 +5318,22 @@ function setupEventListeners() {
       lucide.createIcons();
     });
   }
+
+  // Interactive Shelf Movement Nudge Listeners
+  document.querySelectorAll('.shelf-step-btn').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      sfx.playClick();
+      document.querySelectorAll('.shelf-step-btn').forEach(b => b.classList.remove('active'));
+      e.currentTarget.classList.add('active');
+      currentShelfMoveStep = parseFloat(e.currentTarget.dataset.step) || 0.10;
+    });
+  });
+
+  addSafeListener('shelf-move-x-neg', 'click', () => moveInspectedShelf(-currentShelfMoveStep, 0));
+  addSafeListener('shelf-move-x-pos', 'click', () => moveInspectedShelf(currentShelfMoveStep, 0));
+  addSafeListener('shelf-move-z-neg', 'click', () => moveInspectedShelf(0, -currentShelfMoveStep));
+  addSafeListener('shelf-move-z-pos', 'click', () => moveInspectedShelf(0, currentShelfMoveStep));
+  addSafeListener('shelf-reset-pos-btn', 'click', () => resetInspectedShelfPosition());
 
   // Add Book Form Submit
   document.getElementById('add-book-form').addEventListener('submit', onAddBookSubmit);
@@ -2900,6 +5373,13 @@ function setupEventListeners() {
     });
   }
 
+  const resetRoomModalBtn = document.getElementById('reset-room-modal-btn');
+  if (resetRoomModalBtn) {
+    resetRoomModalBtn.addEventListener('click', () => {
+      resetRoomDimensions();
+    });
+  }
+
   if (wallSlider) {
     wallSlider.addEventListener('input', (e) => {
       updateWallDistance(parseFloat(e.target.value), true);
@@ -2929,14 +5409,14 @@ function performSearch(query) {
     return titleMatch || authorMatch || barcodeMatch || catMatch;
   });
 
-  resultsCount.textContent = `${matches.length} ബുക്കുകൾ കണ്ടെത്തി`;
+  resultsCount.textContent = `${matches.length} ${window.t ? window.t('found_books_suffix') : 'books found'}`;
 
   if (matches.length === 0) {
-    resultsList.innerHTML = `<div class="no-results">സാമ്യമുള്ള ബുക്കുകൾ ഒന്നും കണ്ടെത്താനായില്ല</div>`;
+    resultsList.innerHTML = `<div class="no-results">${window.t ? window.t('no_books_found') : 'No matching books found'}</div>`;
   } else {
     resultsList.innerHTML = matches.map(book => {
       const catObj = state.categories.find(c => c.id === book.category);
-      const catLabel = catObj ? catObj.name.split(' ')[0] : book.category;
+      const catLabel = getCategoryDisplayName(book.category, true);
       return `
         <div class="search-item" data-id="${book.id}">
           <div class="item-spine-thumb" style="background-color: ${book.color || '#3b82f6'};"></div>
@@ -2953,7 +5433,6 @@ function performSearch(query) {
       `;
     }).join('');
 
-    // Attach click events
     resultsList.querySelectorAll('.search-item').forEach(item => {
       item.addEventListener('click', () => {
         const bookId = item.dataset.id;
@@ -2979,33 +5458,36 @@ function renderCategoryPills() {
   const container = document.getElementById('category-pills');
   if (!container) return;
 
+  const allLabel = window.t ? window.t('all_cats_pill') : 'All';
+  const addCatChip = window.t ? window.t('add_cat_chip') : '+ Category';
+
   let html = `
     <button class="pill ${state.activeCategory === 'all' ? 'active' : ''}" data-category="all">
       <i data-lucide="layers" style="width:14px;height:14px;"></i>
-      <span>എല്ലാം (All)</span>
+      <span>${allLabel}</span>
     </button>
   `;
 
   html += state.categories.map(cat => {
     const isActive = state.activeCategory === cat.id ? 'active' : '';
+    const displayCat = getCategoryDisplayName(cat.id, false);
     return `
       <button class="pill ${isActive}" data-category="${cat.id}">
         <span class="cat-dot" style="width: 8px; height: 8px; border-radius: 50%; background: ${cat.color}; display: inline-block;"></span>
-        <span>${cat.name}</span>
+        <span>${displayCat}</span>
       </button>
     `;
   }).join('');
 
   html += `
-    <button id="add-category-pill-btn" class="pill" style="border: 1px dashed rgba(99, 102, 241, 0.45); background: rgba(99, 102, 241, 0.08); color: #a5b4fc;" title="പുതിയ കാറ്റഗറി ഉണ്ടാക്കുക">
+    <button id="add-category-pill-btn" class="pill" style="border: 1px dashed rgba(99, 102, 241, 0.45); background: rgba(99, 102, 241, 0.08); color: #a5b4fc;" title="${addCatChip}">
       <i data-lucide="plus" style="width:14px;height:14px;"></i>
-      <span>+ കാറ്റഗറി</span>
+      <span>${addCatChip}</span>
     </button>
   `;
 
   container.innerHTML = html;
 
-  // Re-attach handlers
   container.querySelectorAll('.pill[data-category]').forEach(pill => {
     pill.addEventListener('click', () => {
       sfx.playClick();
@@ -3019,17 +5501,7 @@ function renderCategoryPills() {
         if (camera) gsap.to(camera.position, { x: 0, y: 1.8, z: 7.2, duration: 1.5, ease: 'power2.inOut' });
         if (controls && controls.target) gsap.to(controls.target, { x: 0, y: 1.2, z: 0, duration: 1.5, ease: 'power2.inOut' });
       } else {
-        const cat = state.categories.find(c => c.id === catId);
-        if (cat) {
-          const shelf = state.shelves.find(s => s.category === catId) ||
-            state.shelves.find(s => s.side === cat.side && cat.rows && cat.rows.includes(s.row));
-          if (shelf) {
-            const z = shelf.three_pos[2];
-            const x = cat.side === 'left' ? -2.2 : 2.2;
-            if (camera) gsap.to(camera.position, { x: 0, y: 1.6, z: z, duration: 1.2, ease: 'power2.inOut' });
-            if (controls && controls.target) gsap.to(controls.target, { x: x, y: 1.1, z: z, duration: 1.4, ease: 'power2.inOut' });
-          }
-        }
+        navigateToCategory(catId);
       }
     });
   });
@@ -3050,9 +5522,14 @@ function renderCategoryPills() {
 function populateCategorySelect() {
   const select = document.getElementById('book-category');
   if (!select) return;
-  select.innerHTML = state.categories.map(cat => {
-    return `<option value="${cat.id}">${cat.name}</option>`;
-  }).join('');
+  const knownIds = new Set(state.categories.map(c => c.id));
+  const opts = state.categories.map(cat => `<option value="${cat.id}">${getCategoryDisplayName(cat.id, false)}</option>`);
+  Object.keys(EXTRA_CATEGORY_NAMES).forEach(eid => {
+    if (!knownIds.has(eid)) {
+      opts.push(`<option value="${eid}">${getCategoryDisplayName(eid, false)}</option>`);
+    }
+  });
+  select.innerHTML = opts.join('');
 }
 
 // ==========================================================================
@@ -3088,32 +5565,624 @@ function setupShelfInteractionBoxes() {
   });
 }
 
-function rebuild3DCategorySigns() {
-  if (!categorySignsGroup || !categorySignsGroup.children) {
-    categorySignsGroup = new THREE.Group();
-    categorySignsGroup.name = 'CategorySignsGroup';
+function getDeweyPresetForCategory(catId, catName) {
+  const map = {
+    novels: { code: '800 - 899', title: 'LITERATURE' },
+    stories: { code: '800 - 899', title: 'LITERATURE' },
+    literature: { code: '800 - 899', title: 'LITERATURE' },
+    science: { code: '500 - 599', title: 'PURE SCIENCES' },
+    technology: { code: '600 - 699', title: 'TECHNOLOGY' },
+    history: { code: '900 - 999', title: 'HISTORY' },
+    education: { code: '300 - 399', title: 'EDUCATION' },
+    islamic: { code: '200 - 299', title: 'RELIGION' },
+    religion: { code: '200 - 299', title: 'RELIGION' },
+    poetry: { code: '800 - 899', title: 'POETRY' },
+    biography: { code: '900 - 999', title: 'BIOGRAPHY' },
+    kids_stories: { code: '800 - 899', title: 'CHILDREN' },
+    general: { code: '000 - 099', title: 'GENERAL' }
+  };
+  if (catId && map[catId.toLowerCase()]) return map[catId.toLowerCase()];
+  const lower = (catName || '').toLowerCase();
+  for (const k of Object.keys(map)) {
+    if (lower.includes(k)) return map[k];
   }
-  if (scene && !scene.getObjectByName('CategorySignsGroup')) {
-    scene.add(categorySignsGroup);
+  return { code: '800 - 899', title: (catName || 'LITERATURE').toUpperCase() };
+}
+
+function createBuiltinShelfStickerCanvas(shelf, face = 'front') {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+
+  const isEditingThisFace = Boolean(
+    state.editingSticker &&
+    state.editingSticker.shelf &&
+    state.editingSticker.shelf.name === shelf.name &&
+    state.editingSticker.face === face
+  );
+
+  // 1. Crisp clean white acrylic background (Option B: stays clean white even while editing!)
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // 2. Border: glowing blue active border during inline typing, subtle light grey normally
+  if (isEditingThisFace) {
+    ctx.strokeStyle = '#2563eb';
+    ctx.lineWidth = 14;
+    ctx.strokeRect(7, 7, canvas.width - 14, canvas.height - 14);
+  } else {
+    ctx.strokeStyle = '#cccccc';
+    ctx.lineWidth = 6;
+    ctx.strokeRect(3, 3, canvas.width - 6, canvas.height - 6);
+
+    ctx.strokeStyle = '#f1f5f9';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(8, 8, canvas.width - 16, canvas.height - 16);
   }
 
-  // Clear any existing virtual category signs from 3D scene (Disabled as per user request: "mukalilulla virtual category display venda")
-  while (categorySignsGroup.children.length > 0) {
-    const child = categorySignsGroup.children[0];
-    categorySignsGroup.remove(child);
-    if (child.geometry) child.geometry.dispose();
-    if (child.material) {
-      if (child.material.map) child.material.map.dispose();
-      child.material.dispose();
+  const hasArabicText = (s) => /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(s || '');
+  const stickerFontFamily = '"Manrope", "Noto Sans Arabic", "Noto Sans Malayalam", "Amiri", "Tahoma", sans-serif';
+
+  // Inline Live Editing Mode with Blinking Caret Line (|) directly on the white sticker
+  if (isEditingThisFace) {
+    const editText = state.editingSticker.text || '';
+    const caretPos = Math.min(Math.max(0, state.editingSticker.caretPos ?? editText.length), editText.length);
+    const caretVisible = state.editingSticker.caretVisible !== false;
+    const isRtlEdit = hasArabicText(editText);
+
+    ctx.direction = isRtlEdit ? 'rtl' : 'ltr';
+    let fontSize = 78;
+    ctx.font = `700 ${fontSize}px ${stickerFontFamily}`;
+    while (fontSize > 34 && ctx.measureText(editText).width > (canvas.width - 90)) {
+      fontSize -= 3;
+      ctx.font = `700 ${fontSize}px ${stickerFontFamily}`;
     }
+
+    ctx.textBaseline = 'middle';
+    const totalW = ctx.measureText(editText).width;
+    const midY = canvas.height / 2 + 2;
+    const prefixW = ctx.measureText(editText.slice(0, caretPos)).width;
+    let caretX;
+
+    if (isRtlEdit) {
+      const startX = Math.min(canvas.width - 40, (canvas.width + totalW) / 2);
+      if (editText) {
+        ctx.textAlign = 'right';
+        ctx.fillStyle = '#0f172a';
+        ctx.fillText(editText, startX, midY);
+      }
+      caretX = editText ? Math.max(36, startX - prefixW - 3) : (canvas.width / 2);
+    } else {
+      const startX = Math.max(40, (canvas.width - totalW) / 2);
+      if (editText) {
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#0f172a';
+        ctx.fillText(editText, startX, midY);
+      }
+      caretX = editText ? Math.min(canvas.width - 36, startX + prefixW + 3) : (canvas.width / 2);
+    }
+
+    if (caretVisible) {
+      const caretH = Math.max(62, fontSize * 1.15);
+      ctx.fillStyle = '#2563eb';
+      ctx.fillRect(caretX - 3, midY - caretH / 2, 7, caretH);
+    }
+    ctx.direction = 'ltr';
+    return canvas;
+  }
+
+  // 3. Category & Text determination (Respect split front/back cleanly — no leaking blank faces!)
+  let catId = '';
+  let customText = '';
+  if (shelf.category_mode === 'split') {
+    catId = (face === 'back') ? (shelf.category_back || '') : (shelf.category_front || '');
+    customText = (face === 'back') ? (shelf.custom_sticker_back || '') : (shelf.custom_sticker_front || '');
+  } else {
+    catId = shelf.category || '';
+    if (!catId) {
+      const defaultCat = state.categories.find(c => c.side === shelf.side && c.rows && c.rows.includes(shelf.row));
+      if (defaultCat) catId = defaultCat.id;
+    }
+    customText = shelf.custom_sticker_text || '';
+  }
+
+  const catObj = catId ? state.categories.find(c => c.id === catId) : null;
+
+  let displayText = '';
+  if (customText && customText.trim()) {
+    displayText = customText.trim();
+  } else if (catObj) {
+    const m = catObj.name.match(/^(.+?)\s*\(([^)]+)\)\s*$/);
+    if (m) {
+      displayText = `${m[2].trim().toUpperCase()}\n${m[1].trim()}`;
+    } else {
+      displayText = catObj.name.trim();
+    }
+  } else if (catId) {
+    displayText = catId.toUpperCase();
+  }
+
+  if (!displayText) {
+    return canvas;
+  }
+
+  // 4. Draw crisp single-line or two-line high-contrast dark text (supports Arabic RTL & Malayalam)
+  let lines = displayText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  if (lines.length === 1 && lines[0].length > 18 && lines[0].includes(' ')) {
+    const words = lines[0].split(/\s+/);
+    const mid = Math.ceil(words.length / 2);
+    lines = [words.slice(0, mid).join(' '), words.slice(mid).join(' ')].filter(Boolean);
+  }
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  if (lines.length === 1) {
+    const txt = lines[0];
+    ctx.direction = hasArabicText(txt) ? 'rtl' : 'ltr';
+    let fontSize = hasArabicText(txt) ? 92 : 86;
+    ctx.font = `800 ${fontSize}px ${stickerFontFamily}`;
+    while (fontSize > 34 && ctx.measureText(txt).width > (canvas.width - 70)) {
+      fontSize -= 3;
+      ctx.font = `800 ${fontSize}px ${stickerFontFamily}`;
+    }
+    ctx.fillStyle = '#0f172a';
+    ctx.fillText(txt, canvas.width / 2, canvas.height / 2 + 2);
+  } else {
+    const line1 = lines[0];
+    const line2 = lines.slice(1).join(' ');
+
+    ctx.direction = hasArabicText(line1) ? 'rtl' : 'ltr';
+    let fs1 = hasArabicText(line1) ? 80 : 74;
+    ctx.font = `800 ${fs1}px ${stickerFontFamily}`;
+    while (fs1 > 32 && ctx.measureText(line1).width > (canvas.width - 64)) {
+      fs1 -= 3;
+      ctx.font = `800 ${fs1}px ${stickerFontFamily}`;
+    }
+    ctx.fillStyle = '#0f172a';
+    ctx.fillText(line1, canvas.width / 2, 88);
+
+    ctx.direction = hasArabicText(line2) ? 'rtl' : 'ltr';
+    let fs2 = hasArabicText(line2) ? 62 : 56;
+    ctx.font = `600 ${fs2}px ${stickerFontFamily}`;
+    while (fs2 > 28 && ctx.measureText(line2).width > (canvas.width - 64)) {
+      fs2 -= 2;
+      ctx.font = `600 ${fs2}px ${stickerFontFamily}`;
+    }
+    ctx.fillStyle = '#334155';
+    ctx.fillText(line2, canvas.width / 2, 174);
+  }
+
+  ctx.direction = 'ltr';
+  return canvas;
+}
+
+// Compatibility wrapper
+function createShelfStickerCanvas(shelf, face) {
+  return createBuiltinShelfStickerCanvas(shelf, face);
+}
+
+function makeStickerTexture(canvas) {
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.encoding = THREE.sRGBEncoding;
+  tex.flipY = true;
+  if (renderer && renderer.capabilities) {
+    tex.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 8);
+  }
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function updateBuiltinShelfSticker(shelf, onlyFace = null) {
+  if (!state.libraryModel) return;
+
+  let labelMesh = (state.shelfLabelMeshMap && state.shelfLabelMeshMap[shelf.name]) || null;
+  if (!labelMesh) {
+    const shelfObj = state.libraryModel.getObjectByName(shelf.name);
+    if (shelfObj) {
+      shelfObj.traverse(c => {
+        if (c.isMesh && !labelMesh) {
+          const mat = Array.isArray(c.material) ? c.material[0] : c.material;
+          if ((c.userData && c.userData.isLabelMesh) || (mat && mat.name && mat.name.includes('White_Category_Label'))) {
+            labelMesh = c;
+          }
+        }
+      });
+    }
+  }
+  if (!labelMesh) return;
+
+  if (labelMesh.geometry && labelMesh.geometry.index && labelMesh.geometry.index.count === 72 && !labelMesh.userData.isSplitLabelGeo) {
+    labelMesh.geometry = labelMesh.geometry.clone();
+    labelMesh.geometry.clearGroups();
+    labelMesh.geometry.addGroup(0, 36, 0);
+    labelMesh.geometry.addGroup(36, 36, 1);
+    labelMesh.userData.isSplitLabelGeo = true;
+
+    const baseMat = (Array.isArray(labelMesh.material) ? labelMesh.material[0] : labelMesh.material).clone();
+    const backMat = baseMat.clone();
+    const frontMat = baseMat.clone();
+    backMat.roughness = 0.35;
+    backMat.metalness = 0.0;
+    frontMat.roughness = 0.35;
+    frontMat.metalness = 0.0;
+    labelMesh.material = [backMat, frontMat];
+  }
+
+  if (Array.isArray(labelMesh.material) && labelMesh.material.length >= 2) {
+    if (!onlyFace || onlyFace === 'back') {
+      const backTex = makeStickerTexture(createBuiltinShelfStickerCanvas(shelf, 'back'));
+      if (labelMesh.material[0].map) labelMesh.material[0].map.dispose();
+      labelMesh.material[0].map = backTex;
+      labelMesh.material[0].color.setHex(0xffffff);
+      labelMesh.material[0].needsUpdate = true;
+    }
+    if (!onlyFace || onlyFace === 'front') {
+      const frontTex = makeStickerTexture(createBuiltinShelfStickerCanvas(shelf, 'front'));
+      if (labelMesh.material[1].map) labelMesh.material[1].map.dispose();
+      labelMesh.material[1].map = frontTex;
+      labelMesh.material[1].color.setHex(0xffffff);
+      labelMesh.material[1].needsUpdate = true;
+    }
+  } else if (labelMesh.material) {
+    const frontTex = makeStickerTexture(createBuiltinShelfStickerCanvas(shelf, onlyFace || 'front'));
+    if (labelMesh.material.map) labelMesh.material.map.dispose();
+    labelMesh.material.map = frontTex;
+    labelMesh.material.needsUpdate = true;
+  }
+}
+
+// ==========================================================================
+// Inline Direct 3D Sticker Typing (Blinking Caret + Enter to Save)
+// ==========================================================================
+let inlineListenersBound = false;
+
+function startInlineStickerEdit(shelf, face = 'front') {
+  if (!shelf || shelf.hidden) return;
+  if (state.editingSticker) {
+    if (state.editingSticker.shelf.name === shelf.name && state.editingSticker.face === face) {
+      const inp = document.getElementById('inline-sticker-input');
+      if (inp) inp.focus();
+      return;
+    }
+    finishInlineStickerEdit(true);
+  }
+
+  const isSplit = shelf.category_mode === 'split';
+  let currentText = '';
+  if (isSplit) {
+    currentText = (face === 'back') ? (shelf.custom_sticker_back || '') : (shelf.custom_sticker_front || '');
+    if (!currentText) {
+      const cid = face === 'back' ? shelf.category_back : shelf.category_front;
+      const cat = cid ? state.categories.find(c => c.id === cid) : null;
+      if (cat) currentText = cat.name;
+    }
+  } else {
+    currentText = shelf.custom_sticker_text || '';
+    if (!currentText && shelf.category) {
+      const cat = state.categories.find(c => c.id === shelf.category);
+      if (cat) currentText = cat.name;
+    }
+  }
+  currentText = currentText.replace(/\r?\n/g, ' ').trim();
+
+  state.editingSticker = {
+    shelf,
+    face,
+    text: currentText,
+    caretPos: currentText.length,
+    caretVisible: true,
+    lastBlink: performance.now()
+  };
+
+  // Show hint bar
+  const hint = document.getElementById('inline-edit-hint');
+  const hintTxt = document.getElementById('inline-edit-hint-text');
+  if (hint) hint.style.display = 'flex';
+  if (hintTxt && window.t) hintTxt.textContent = window.t('inline_typing_hint');
+
+  // Gently frame the sticker ONLY if far away (> 2.2m) so typing is effortless to read
+  const centerZ = shelf.three_pos[2] + 0.279;
+  const stickerX = shelf.three_pos[0];
+  const stickerZ = face === 'back' ? (centerZ - 0.30) : (centerZ + 0.30);
+  const stickerPos = new THREE.Vector3(stickerX, 1.98, stickerZ);
+  if (camera && camera.position.distanceTo(stickerPos) > 2.2) {
+    const camZ = face === 'back' ? (centerZ - 0.85) : (centerZ + 0.85);
+    gsap.to(camera.position, { x: stickerX, y: 1.84, z: camZ, duration: 0.75, ease: 'power2.out', onUpdate: () => controls && controls.update() });
+    if (controls && controls.target) {
+      gsap.to(controls.target, { x: stickerX, y: 1.97, z: stickerZ, duration: 0.75, ease: 'power2.out', onUpdate: () => controls && controls.update() });
+    }
+  }
+
+  // Bind and focus hidden input
+  const inp = document.getElementById('inline-sticker-input');
+  if (inp) {
+    if (!inlineListenersBound) {
+      inlineListenersBound = true;
+      const syncFromInput = () => {
+        if (!state.editingSticker) return;
+        state.editingSticker.text = inp.value;
+        state.editingSticker.caretPos = inp.selectionStart ?? inp.value.length;
+        state.editingSticker.caretVisible = true;
+        state.editingSticker.lastBlink = performance.now();
+        updateBuiltinShelfSticker(state.editingSticker.shelf, state.editingSticker.face);
+      };
+      inp.addEventListener('input', syncFromInput);
+      inp.addEventListener('compositionend', syncFromInput);
+      inp.addEventListener('keyup', (e) => {
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') {
+          syncFromInput();
+        }
+      });
+      inp.addEventListener('keydown', (e) => {
+        if (!state.editingSticker) return;
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          finishInlineStickerEdit(true);
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          finishInlineStickerEdit(false);
+        }
+      });
+    }
+    inp.value = currentText;
+    inp.focus();
+    try { inp.setSelectionRange(currentText.length, currentText.length); } catch (e) { }
+  }
+
+  updateBuiltinShelfSticker(shelf, face);
+}
+
+async function finishInlineStickerEdit(save = true) {
+  const edit = state.editingSticker;
+  if (!edit) return;
+  state.editingSticker = null;
+
+  const hint = document.getElementById('inline-edit-hint');
+  if (hint) hint.style.display = 'none';
+  const inp = document.getElementById('inline-sticker-input');
+  if (inp && document.activeElement === inp) inp.blur();
+
+  const { shelf, face } = edit;
+  if (save) {
+    const newText = (edit.text || '').trim();
+    shelf.category_mode = 'split';
+    if (face === 'back') {
+      shelf.custom_sticker_back = newText;
+    } else {
+      shelf.custom_sticker_front = newText;
+    }
+    shelf.custom_sticker_text = '';
+
+    // Match or create category for search & books placement cleanly
+    if (newText) {
+      const lower = newText.toLowerCase();
+      let found = state.categories.find(c =>
+        c.name.toLowerCase() === lower ||
+        c.name.toLowerCase().includes(lower) ||
+        lower.includes(c.id.toLowerCase())
+      );
+      if (!found) {
+        found = {
+          id: 'cat_' + Date.now(),
+          name: newText,
+          color: '#38bdf8',
+          side: shelf.side,
+          rows: [shelf.row],
+          diagram_number: face === 'back' ? shelf.diagram_back : shelf.diagram_front,
+          shelf: shelf.name,
+          face: face
+        };
+        state.categories.push(found);
+        populateCategorySelect();
+        populateDrawerCategories();
+      }
+      if (face === 'back') shelf.category_back = found.id;
+      else shelf.category_front = found.id;
+    } else {
+      if (face === 'back') shelf.category_back = '';
+      else shelf.category_front = '';
+    }
+    shelf.category = shelf.category_front || shelf.category_back || '';
+
+    sfx.playSuccess();
+    try {
+      await fetch('/api/shelves/category', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          shelfName: shelf.name,
+          categoryMode: shelf.category_mode,
+          categoryId: shelf.category,
+          categoryFront: shelf.category_front,
+          categoryBack: shelf.category_back,
+          customStickerText: shelf.custom_sticker_text,
+          customStickerFront: shelf.custom_sticker_front,
+          customStickerBack: shelf.custom_sticker_back
+        })
+      });
+    } catch (err) {
+      console.warn('Inline save failed:', err);
+    }
+
+    rebuildAll3DBooks();
+    renderCategoryPills();
+    renderShelvesTable();
+  }
+
+  updateBuiltinShelfSticker(shelf, face);
+}
+
+function rebuildAllBuiltinShelfStickers() {
+  if (!state.libraryModel || !state.shelves) return;
+  state.shelves.forEach(shelf => {
+    updateBuiltinShelfSticker(shelf);
+  });
+}
+
+function rebuild3DCategorySigns() {
+  // Clear any existing floating signs from 3D scene (NO floating boxes above shelves!)
+  if (categorySignsGroup) {
+    while (categorySignsGroup.children.length > 0) {
+      const child = categorySignsGroup.children[0];
+      categorySignsGroup.remove(child);
+      if (child.geometry) child.geometry.dispose();
+      if (child.material) {
+        if (child.material.map) child.material.map.dispose();
+        child.material.dispose();
+      }
+    }
+  }
+
+  // Update the physical white category stickers directly on every shelf model
+  rebuildAllBuiltinShelfStickers();
+}
+
+// ==========================================================================
+// Interactive Shelf Repositioning & Movement Logic
+// ==========================================================================
+let currentShelfMoveStep = 0.10;
+let activeShelfHighlightMesh = null;
+
+function highlightActiveShelf(shelf) {
+  if (activeShelfHighlightMesh) {
+    scene.remove(activeShelfHighlightMesh);
+    if (activeShelfHighlightMesh.geometry) activeShelfHighlightMesh.geometry.dispose();
+    activeShelfHighlightMesh = null;
+  }
+  if (!shelf) return;
+  const width = shelf.is_half ? 1.05 : 1.95;
+  const geo = new THREE.BoxGeometry(width, 2.15, 0.70);
+  const edges = new THREE.EdgesGeometry(geo);
+  activeShelfHighlightMesh = new THREE.LineSegments(
+    edges,
+    new THREE.LineBasicMaterial({ color: 0x38bdf8, linewidth: 2 })
+  );
+  activeShelfHighlightMesh.name = 'ActiveShelfHighlight';
+  activeShelfHighlightMesh.position.set(shelf.three_pos[0], shelf.three_pos[1] + 1.075, shelf.three_pos[2]);
+  scene.add(activeShelfHighlightMesh);
+}
+
+async function moveInspectedShelf(dx, dz) {
+  if (!state.inspectedShelf) return;
+  const shelf = state.inspectedShelf;
+  shelf.three_pos[0] = Math.round((shelf.three_pos[0] + dx) * 100) / 100;
+  shelf.three_pos[2] = Math.round((shelf.three_pos[2] + dz) * 100) / 100;
+
+  // 1. Move 3D Shelf GLTF model
+  if (state.libraryModel) {
+    const shelfObj = state.libraryModel.getObjectByName(shelf.name);
+    if (shelfObj) {
+      shelfObj.position.x = shelf.three_pos[0];
+      shelfObj.position.z = shelf.three_pos[2];
+    }
+  }
+
+  // 2. Move interaction box
+  if (shelvesInteractionGroup) {
+    shelvesInteractionGroup.children.forEach(box => {
+      if (box.userData && box.userData.shelf && box.userData.shelf.name === shelf.name) {
+        box.position.set(shelf.three_pos[0], shelf.three_pos[1] + 1.1, shelf.three_pos[2] + 0.1);
+      }
+    });
+  }
+
+  // 3. Move shelf stickers
+  if (categorySignsGroup) {
+    categorySignsGroup.children.forEach(stk => {
+      if (stk.userData && stk.userData.shelf && stk.userData.shelf.name === shelf.name) {
+        const zOff = stk.userData.face === 'back' ? -0.315 : 0.315;
+        stk.position.set(shelf.three_pos[0], 2.06, shelf.three_pos[2] + zOff);
+      }
+    });
+  }
+
+  // 4. Update highlight
+  highlightActiveShelf(shelf);
+
+  // 5. Update book coordinates and re-render
+  rebuildAll3DBooks();
+
+  // 6. Update coordinates label
+  const coordsEl = document.getElementById('shelf-current-coords');
+  if (coordsEl) {
+    coordsEl.textContent = `X: ${shelf.three_pos[0].toFixed(2)}m | Z: ${shelf.three_pos[2].toFixed(2)}m`;
+  }
+
+  sfx.playSlide();
+
+  // 7. Persist to backend server
+  try {
+    await fetch('/api/shelves/position', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        shelfName: shelf.name,
+        threePos: shelf.three_pos
+      })
+    });
+  } catch (e) {
+    console.warn('Could not persist shelf position to server:', e);
+  }
+}
+
+async function resetInspectedShelfPosition() {
+  if (!state.inspectedShelf) return;
+  const shelf = state.inspectedShelf;
+  try {
+    const res = await fetch('/api/shelves/position', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        shelfName: shelf.name,
+        reset: true
+      })
+    });
+    const data = await res.json();
+    if (data && data.shelf && data.shelf.three_pos) {
+      shelf.three_pos = data.shelf.three_pos;
+      if (state.libraryModel) {
+        const shelfObj = state.libraryModel.getObjectByName(shelf.name);
+        if (shelfObj) {
+          shelfObj.position.x = shelf.three_pos[0];
+          shelfObj.position.z = shelf.three_pos[2];
+        }
+      }
+      if (shelvesInteractionGroup) {
+        shelvesInteractionGroup.children.forEach(box => {
+          if (box.userData && box.userData.shelf && box.userData.shelf.name === shelf.name) {
+            box.position.set(shelf.three_pos[0], shelf.three_pos[1] + 1.1, shelf.three_pos[2] + 0.1);
+          }
+        });
+      }
+      if (categorySignsGroup) {
+        categorySignsGroup.children.forEach(stk => {
+          if (stk.userData && stk.userData.shelf && stk.userData.shelf.name === shelf.name) {
+            const zOff = stk.userData.face === 'back' ? -0.315 : 0.315;
+            stk.position.set(shelf.three_pos[0], 2.06, shelf.three_pos[2] + zOff);
+          }
+        });
+      }
+      highlightActiveShelf(shelf);
+      rebuildAll3DBooks();
+      const coordsEl = document.getElementById('shelf-current-coords');
+      if (coordsEl) {
+        coordsEl.textContent = `X: ${shelf.three_pos[0].toFixed(2)}m | Z: ${shelf.three_pos[2].toFixed(2)}m`;
+      }
+      sfx.playSuccess();
+    }
+  } catch (e) {
+    console.error('Error resetting shelf position:', e);
   }
 }
 
 // ==========================================================================
 // Shelf Direct Click Inspection
 // ==========================================================================
-function openShelfInspectCard(shelf) {
+function openShelfInspectCard(shelf, face = 'front') {
   state.inspectedShelf = shelf;
+  state.inspectedFace = face || 'front';
   sfx.playClick();
 
   const card = document.getElementById('shelf-inspect-card');
@@ -3130,8 +6199,11 @@ function openShelfInspectCard(shelf) {
   const splitWrap = document.getElementById('split-cat-wrap');
 
   const sideLabel = shelf.side === 'left' ? 'ഇടതുഭാഗം (Left Wing)' : 'വലതുഭാഗം (Right Wing)';
+  const faceLabel = state.inspectedFace === 'back' ? 'പിൻവശം (Back)' : 'മുൻവശം (Front)';
+  const diagNum = state.inspectedFace === 'back' ? shelf.diagram_back : shelf.diagram_front;
+  const diagText = diagNum ? ` • നമ്പർ #${diagNum}` : '';
   title.textContent = `${sideLabel} - Row ${shelf.row}`;
-  subtitle.textContent = `ഷെൽഫ്: ${shelf.name}`;
+  subtitle.textContent = `ഷെൽഫ്: ${shelf.name} • ${faceLabel}${diagText}`;
 
   const isSplit = shelf.category_mode === 'split';
   if (singleRadio) singleRadio.checked = !isSplit;
@@ -3139,12 +6211,9 @@ function openShelfInspectCard(shelf) {
   if (singleWrap) singleWrap.style.display = isSplit ? 'none' : 'block';
   if (splitWrap) splitWrap.style.display = isSplit ? 'block' : 'none';
 
-  const defaultCat = state.categories.find(c => c.side === shelf.side && c.rows && c.rows.includes(shelf.row));
-  const defaultCatId = defaultCat ? defaultCat.id : (state.categories[0] ? state.categories[0].id : '');
-
-  const singleCatId = shelf.category || defaultCatId;
-  const frontCatId = shelf.category_front || shelf.category || defaultCatId;
-  const backCatId = shelf.category_back || shelf.category || defaultCatId;
+  const singleCatId = shelf.category || '';
+  const frontCatId = isSplit ? (shelf.category_front || '') : (shelf.category_front || singleCatId);
+  const backCatId = isSplit ? (shelf.category_back || '') : (shelf.category_back || singleCatId);
 
   const currentCat = state.categories.find(c => c.id === singleCatId);
   const frontCat = state.categories.find(c => c.id === frontCatId);
@@ -3152,16 +6221,38 @@ function openShelfInspectCard(shelf) {
 
   const customNameInput = document.getElementById('shelf-cat-custom-name');
   if (customNameInput) {
-    customNameInput.value = isSplit ? `${(frontCat ? frontCat.name : '')} / ${(backCat ? backCat.name : '')}` : (currentCat ? currentCat.name : '');
+    const activeCat = state.inspectedFace === 'back' ? backCat : frontCat;
+    const existingSticker = isSplit
+      ? (state.inspectedFace === 'back' ? (shelf.custom_sticker_back || '') : (shelf.custom_sticker_front || ''))
+      : (shelf.custom_sticker_text || '');
+    customNameInput.value = existingSticker || (isSplit ? (activeCat ? activeCat.name : '') : (currentCat ? currentCat.name : ''));
+    setTimeout(() => {
+      customNameInput.focus();
+      customNameInput.select();
+    }, 60);
   }
 
+  // Bind DDC Preset chips
+  document.querySelectorAll('.ddc-chip').forEach(chip => {
+    chip.onclick = (e) => {
+      e.preventDefault();
+      sfx.playClick();
+      if (customNameInput) {
+        customNameInput.value = chip.dataset.text;
+        customNameInput.focus();
+      }
+    };
+  });
+
   if (isSplit) {
-    currentBadge.textContent = `${(frontCat ? frontCat.name : '').split(' ')[0]} / ${(backCat ? backCat.name : '').split(' ')[0]}`;
+    const fText = frontCat ? frontCat.name.split(' (')[0] : 'ഒഴിവുണ്ട്';
+    const bText = backCat ? backCat.name.split(' (')[0] : 'ഒഴിവുണ്ട്';
+    currentBadge.textContent = `F: ${fText} | B: ${bText}`;
     currentBadge.style.color = '#38bdf8';
     currentBadge.style.borderColor = '#38bdf8';
     currentBadge.style.background = 'rgba(56, 189, 248, 0.15)';
   } else if (currentCat) {
-    currentBadge.textContent = currentCat.name.split(' ')[0];
+    currentBadge.textContent = currentCat.name.split(' (')[0];
     currentBadge.style.color = currentCat.color;
     currentBadge.style.borderColor = currentCat.color;
     currentBadge.style.background = `${currentCat.color}22`;
@@ -3172,7 +6263,8 @@ function openShelfInspectCard(shelf) {
     currentBadge.style.background = 'transparent';
   }
 
-  const optionsHtml = state.categories.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
+  const optionsHtml = '<option value="">— ഒഴിവുണ്ട് (Blank) —</option>' +
+    state.categories.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
   if (quickSelect) {
     quickSelect.innerHTML = optionsHtml;
     quickSelect.value = singleCatId;
@@ -3180,17 +6272,35 @@ function openShelfInspectCard(shelf) {
   if (frontSelect) {
     frontSelect.innerHTML = optionsHtml;
     frontSelect.value = frontCatId;
+    frontSelect.onchange = () => {
+      if (state.inspectedFace !== 'back' && customNameInput) {
+        const c = state.categories.find(cat => cat.id === frontSelect.value);
+        customNameInput.value = c ? c.name.split(' (')[0] : '';
+      }
+    };
   }
   if (backSelect) {
     backSelect.innerHTML = optionsHtml;
     backSelect.value = backCatId;
+    backSelect.onchange = () => {
+      if (state.inspectedFace === 'back' && customNameInput) {
+        const c = state.categories.find(cat => cat.id === backSelect.value);
+        customNameInput.value = c ? c.name.split(' (')[0] : '';
+      }
+    };
   }
 
   const booksOnShelf = state.books.filter(b => {
     return b.customShelf === shelf.name ||
-      (!b.customShelf && (b.category === singleCatId || (isSplit && (b.category === frontCatId || b.category === backCatId))));
+      (!b.customShelf && ((singleCatId && b.category === singleCatId) || (isSplit && ((frontCatId && b.category === frontCatId) || (backCatId && b.category === backCatId)))));
   });
   countEl.textContent = `${booksOnShelf.length} പുസ്തകങ്ങൾ`;
+
+  highlightActiveShelf(shelf);
+  const coordsEl = document.getElementById('shelf-current-coords');
+  if (coordsEl && shelf.three_pos) {
+    coordsEl.textContent = `X: ${shelf.three_pos[0].toFixed(2)}m | Z: ${shelf.three_pos[2].toFixed(2)}m`;
+  }
 
   card.style.display = 'block';
   lucide.createIcons();
@@ -3263,43 +6373,61 @@ function renderShelvesTable(wingFilter = 'all') {
   });
 
   tbody.innerHTML = rows.map(r => {
-    const sideMalayalam = r.side === 'left' ? 'ഇടതുഭാഗം' : 'വലതുഭാഗം';
-    const currentCatId = r.shelves[0].category ||
-      (state.categories.find(c => c.side === r.side && c.rows && c.rows.includes(r.row)) || {}).id;
-    const catObj = state.categories.find(c => c.id === currentCatId);
-    const catName = catObj ? catObj.name : 'നിശ്ചയിച്ചിട്ടില്ല';
-    const catColor = catObj ? catObj.color : '#94a3b8';
+    const sideLabel = r.side === 'left'
+      ? (window.t ? window.t('wing_left_short') : 'Left')
+      : (window.t ? window.t('wing_right_short') : 'Right');
+    const rowCatIds = [];
+    r.shelves.forEach(s => {
+      if (s.category_mode === 'split') {
+        if (s.category_front && !rowCatIds.includes(s.category_front)) rowCatIds.push(s.category_front);
+        if (s.category_back && !rowCatIds.includes(s.category_back)) rowCatIds.push(s.category_back);
+      } else if (s.category && !rowCatIds.includes(s.category)) {
+        rowCatIds.push(s.category);
+      }
+    });
+    const currentCatId = rowCatIds[0] || '';
+    const blankLabel = window.t ? window.t('blank_label') : 'Blank';
+    const unitsLabel = window.t ? window.t('units_label') : 'units';
+    const booksWord = window.t ? window.t('books_word') : 'books';
+    const view3dLabel = window.t ? window.t('view_3d_btn') : '3D View';
 
-    const bookCount = state.books.filter(b => b.category === currentCatId).length;
+    const badgesHtml = rowCatIds.length > 0
+      ? rowCatIds.map(id => {
+          const c = state.categories.find(x => x.id === id);
+          const cname = getCategoryDisplayName(id, true);
+          const ccolor = c ? c.color : '#94a3b8';
+          return `<span class="cat-pill-badge" style="color: ${ccolor}; border-color: ${ccolor}; background: ${ccolor}18; margin: 2px;">
+            <span style="width:7px; height:7px; border-radius:50%; background:${ccolor}; display:inline-block;"></span>
+            ${cname}
+          </span>`;
+        }).join(' ')
+      : `<span class="cat-pill-badge" style="color: #94a3b8; border-color: #64748b;">${blankLabel}</span>`;
 
-    const selectOptions = state.categories.map(c => {
+    const bookCount = state.books.filter(b => rowCatIds.includes(b.category)).length;
+
+    const selectOptions = `<option value="">— ${blankLabel} —</option>` + state.categories.map(c => {
       const isSel = c.id === currentCatId ? 'selected' : '';
-      return `<option value="${c.id}" ${isSel}>${c.name}</option>`;
+      return `<option value="${c.id}" ${isSel}>${getCategoryDisplayName(c.id, false)}</option>`;
     }).join('');
 
     return `
       <tr>
         <td>
-          <strong>${sideMalayalam} - Row ${r.row}</strong>
-          <div style="font-size:0.75rem; color:var(--text-muted);">${r.shelves.length} ഷെൽഫ് യൂണിറ്റുകൾ</div>
+          <strong>${sideLabel} - Row ${r.row}</strong>
+          <div style="font-size:0.75rem; color:var(--text-muted);">${r.shelves.length} ${unitsLabel}</div>
         </td>
-        <td>
-          <span class="cat-pill-badge" style="color: ${catColor}; border-color: ${catColor}; background: ${catColor}18;">
-            <span style="width:7px; height:7px; border-radius:50%; background:${catColor}; display:inline-block;"></span>
-            ${catName.split(' ')[0]}
-          </span>
-        </td>
+        <td>${badgesHtml}</td>
         <td>
           <select class="row-cat-select" data-side="${r.side}" data-row="${r.row}">
             ${selectOptions}
           </select>
         </td>
         <td>
-          <span class="location-chip">${bookCount} പുസ്തകങ്ങൾ</span>
+          <span class="location-chip">${bookCount} ${booksWord}</span>
         </td>
         <td>
           <button class="view-shelf-btn edit-btn" data-side="${r.side}" data-row="${r.row}" data-z="${r.z}">
-            <i data-lucide="eye" style="width:13px;height:13px;display:inline-block;vertical-align:middle;"></i> 3D വ്യൂ
+            <i data-lucide="eye" style="width:13px;height:13px;display:inline-block;vertical-align:middle;"></i> ${view3dLabel}
           </button>
         </td>
       </tr>
@@ -3340,13 +6468,17 @@ function renderCategoriesSummaryList() {
   if (!container) return;
 
   container.innerHTML = state.categories.map(cat => {
-    const shelfCount = state.shelves.filter(s => s.category === cat.id).length;
+    const shelfCount = state.shelves.filter(s =>
+      s.category === cat.id ||
+      (s.category_mode === 'split' && (s.category_front === cat.id || s.category_back === cat.id))
+    ).length;
     const bookCount = state.books.filter(b => b.category === cat.id).length;
+    const numTag = cat.diagram_number ? `#${cat.diagram_number} • ` : '';
     return `
       <div class="cat-summary-chip">
         <span class="chip-dot" style="background: ${cat.color};"></span>
-        <strong>${cat.name}</strong>
-        <span style="color: var(--text-dim); font-size: 0.74rem;">(${shelfCount} ഷെൽഫുകൾ • ${bookCount} ബുക്കുകൾ)</span>
+        <strong>${numTag}${cat.name}</strong>
+        <span style="color: var(--text-dim); font-size: 0.74rem;">(${shelfCount} ഷെൽഫ് • ${bookCount} ബുക്കുകൾ)</span>
       </div>
     `;
   }).join('');
@@ -3440,23 +6572,78 @@ async function onAddCategorySubmit(e) {
 function showBookInspectCard(book, slot) {
   const card = document.getElementById('book-inspect-card');
   const catObj = state.categories.find(c => c.id === book.category);
+  const catDisplay = getCategoryDisplayName(book.category, false);
+  const accentColor = book.color || (catObj ? catObj.color : '#6366f1');
 
-  document.getElementById('inspect-category').textContent = catObj ? catObj.name : book.category;
-  document.getElementById('inspect-category').style.borderColor = catObj ? catObj.color : '#6366f1';
+  const catTag = document.getElementById('inspect-category');
+  if (catTag) {
+    catTag.textContent = catDisplay;
+    catTag.style.borderColor = (catObj && catObj.color) || '#6366f1';
+  }
+
+  const statusPill = document.getElementById('inspect-status-pill');
+  if (statusPill) {
+    if (slot && slot.isWallShelf) {
+      statusPill.textContent = window.t ? window.t('status_wall_shelf') : 'Wall Shelf';
+      statusPill.classList.add('floor-stack');
+    } else if (slot && slot.isFloorStack) {
+      statusPill.textContent = window.t ? window.t('status_floor_stack') : 'Floor Corner Stack';
+      statusPill.classList.add('floor-stack');
+    } else {
+      statusPill.textContent = window.t ? window.t('status_on_shelf') : 'On Shelf';
+      statusPill.classList.remove('floor-stack');
+    }
+  }
+
   document.getElementById('inspect-title').textContent = book.title;
   document.getElementById('inspect-author').textContent = book.author;
   document.getElementById('inspect-barcode').textContent = book.barcode || 'N/A';
-  document.getElementById('inspect-desc').textContent = book.description || 'വിവരണം ലഭ്യമല്ല.';
+  document.getElementById('inspect-desc').textContent = book.description || (window.t ? window.t('no_desc') : '—');
 
-  const sideMalayalam = slot.side === 'left' ? 'ഇടതുഭാഗം' : 'വലതുഭാഗം';
-  const faceMalayalam = slot.face === 'back' ? 'പിൻവശം (Back Face)' : 'മുൻവശം (Front Face)';
-  document.getElementById('inspect-location').textContent = `${sideMalayalam} • Row ${slot.row} • ${faceMalayalam} • ${slot.rackName} • ${slot.bayName} • സ്ലോട്ട് ${slot.slotInBay}`;
+  const yearWrap = document.getElementById('inspect-year-wrap');
+  const yearEl = document.getElementById('inspect-year');
+  if (yearWrap && yearEl) {
+    if (book.year) {
+      yearEl.textContent = book.year;
+      yearWrap.style.display = 'inline-flex';
+    } else {
+      yearWrap.style.display = 'none';
+    }
+  }
+
+  const locEl = document.getElementById('inspect-location');
+  const slotPrefix = window.t ? window.t('slot_prefix') : 'Slot';
+  if (slot && slot.isWallShelf) {
+    const wsLoc = window.t ? window.t('wall_shelf_loc') : 'Right Wall Mounted Shelf';
+    const tierLbl = window.t ? window.t('tier_prefix') : 'Tier';
+    locEl.textContent = `${wsLoc} • ${tierLbl} ${slot.tier || slot.rack} • ${slotPrefix} ${slot.slotInBay}`;
+  } else if (slot && slot.isFloorStack) {
+    const cornerLbl = window.t ? window.t('floor_stack_loc') : 'Front-Right Floor Corner';
+    locEl.textContent = `${cornerLbl} • Pile ${slot.stackPile} • Level ${slot.stackLevel}`;
+  } else if (slot) {
+    const sideText = slot.side === 'left'
+      ? (window.t ? window.t('wing_left_short') : 'Left')
+      : (window.t ? window.t('wing_right_short') : 'Right');
+    const faceText = slot.face === 'back'
+      ? (window.t ? window.t('opt_back') : 'Back')
+      : (window.t ? window.t('opt_front') : 'Front');
+    locEl.textContent = `${sideText} • Row ${slot.row} • ${faceText} • ${getRackName(slot.rack)} • Bay ${slot.bay} • ${slotPrefix} ${slot.slotInBay}`;
+  }
 
   const badge = document.getElementById('inspect-cover-badge');
-  badge.style.background = book.color || '#1e3a8a';
+  if (badge) {
+    badge.style.background = `linear-gradient(145deg, ${accentColor}, #0f172a)`;
+  }
+  const coverTitle = document.getElementById('inspect-cover-title');
+  if (coverTitle) coverTitle.textContent = book.title;
+
+  const glow = document.getElementById('inspect-accent-glow');
+  if (glow) {
+    glow.style.background = `radial-gradient(circle, ${accentColor}55, transparent 70%)`;
+  }
 
   card.style.display = 'block';
-  lucide.createIcons();
+  if (window.lucide && window.lucide.createIcons) lucide.createIcons();
 }
 
 function hideBookInspectCard() {
@@ -3476,6 +6663,44 @@ function openEditLocationModal(bookId) {
   document.getElementById('edit-book-id').value = book.id;
   document.getElementById('edit-modal-book-title').textContent = `"${book.title}" (${book.author})`;
 
+  const shelfSel = document.getElementById('edit-book-shelf');
+  const visibleShelves = (state.shelves || []).filter(s => !s.hidden);
+  if (shelfSel) {
+    shelfSel.innerHTML = visibleShelves.map(s => {
+      const sideLabel = s.side === 'right' ? (window.t ? window.t('wing_right_short') : 'Right') : (window.t ? window.t('wing_left_short') : 'Left');
+      const fTxt = getShelfShortFaceLabel(s, 'front', false);
+      const bTxt = getShelfShortFaceLabel(s, 'back', false);
+      const tag = [fTxt, bTxt].filter(Boolean).join(' / ') || (window.t ? window.t('blank_label') : 'Blank');
+      const numTag = s.diagram_front ? `#${s.diagram_front}${s.diagram_back ? '/#' + s.diagram_back : ''}` : '';
+      return `<option value="${s.name}">${sideLabel} R${s.row} S${s.shelf} ${numTag} — ${tag}</option>`;
+    }).join('');
+
+    let defaultShelf = book.customShelf && visibleShelves.some(s => s.name === book.customShelf)
+      ? book.customShelf
+      : (slot && slot.shelfName && visibleShelves.some(s => s.name === slot.shelfName) ? slot.shelfName : '');
+    if (!defaultShelf && book.category) {
+      const matched = visibleShelves.find(s => getShelfFaceCategory(s, 'front') === book.category || getShelfFaceCategory(s, 'back') === book.category);
+      if (matched) defaultShelf = matched.name;
+    }
+    if (!defaultShelf && visibleShelves.length > 0) defaultShelf = visibleShelves[0].name;
+    shelfSel.value = defaultShelf;
+
+    const syncBayOptions = () => {
+      const selShelf = state.shelfMap[shelfSel.value];
+      const baySel = document.getElementById('edit-book-bay');
+      if (!baySel) return;
+      const opt2 = baySel.querySelector('option[value="2"]');
+      if (selShelf && selShelf.is_half) {
+        if (opt2) opt2.disabled = true;
+        baySel.value = '1';
+      } else {
+        if (opt2) opt2.disabled = false;
+      }
+    };
+    shelfSel.onchange = syncBayOptions;
+    syncBayOptions();
+  }
+
   const faceVal = book.customFace || (slot ? slot.face : 'front');
   const rackVal = book.customRack || (slot ? slot.rack : 3);
   const bayVal = book.customBay || (slot ? slot.bay : 1);
@@ -3494,14 +6719,18 @@ function openEditLocationModal(bookId) {
 async function onEditLocationSubmit(e) {
   e.preventDefault();
   const bookId = document.getElementById('edit-book-id').value;
+  const shelfEl = document.getElementById('edit-book-shelf');
+  const targetShelfName = shelfEl ? shelfEl.value : '';
   const face = document.getElementById('edit-book-face') ? document.getElementById('edit-book-face').value : 'front';
-  const rack = parseInt(document.getElementById('edit-book-rack').value, 10);
-  const bay = parseInt(document.getElementById('edit-book-bay').value, 10);
-  const slot = parseInt(document.getElementById('edit-book-slot').value, 10);
+  const rack = parseInt(document.getElementById('edit-book-rack').value, 10) || 3;
+  const targetShelf = targetShelfName ? state.shelfMap[targetShelfName] : null;
+  const bay = (targetShelf && targetShelf.is_half) ? 1 : (parseInt(document.getElementById('edit-book-bay').value, 10) || 1);
+  const slot = parseInt(document.getElementById('edit-book-slot').value, 10) || 1;
 
   const book = state.books.find(b => b.id === bookId);
   if (!book) return;
 
+  if (targetShelfName) book.customShelf = targetShelfName;
   book.customFace = face;
   book.customRack = rack;
   book.customBay = bay;
@@ -3511,31 +6740,43 @@ async function onEditLocationSubmit(e) {
     await fetch(`/api/books/${bookId}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ customFace: face, customRack: rack, customBay: bay, customSlot: slot })
+      body: JSON.stringify({
+        customShelf: book.customShelf,
+        customFace: face,
+        customRack: rack,
+        customBay: bay,
+        customSlot: slot
+      })
     });
   } catch (err) {
     console.warn('Backend update failed, kept in local state:', err);
   }
 
   document.getElementById('edit-location-modal').style.display = 'none';
+  const adminModal = document.getElementById('admin-modal');
+  if (adminModal && adminModal.style.display === 'flex') {
+    adminModal.style.display = 'none';
+  }
   sfx.playClick();
 
-  // If this book was currently lifted/focused, put it back smoothly first
+  // If this book was currently lifted/focused, reset focus before rebuilding
   if (state.focusedBookMesh && state.focusedBookMesh.userData.book.id === bookId) {
-    putBackBook(false);
+    hideBookInspectCard();
+    state.focusedBookMesh = null;
+    state.originalBookTransform = null;
   }
 
-  // Rebuild shelves with the customized placement
+  // Rebuild 3D shelves & wall shelf cleanly with the new placement
   rebuildAll3DBooks();
   renderManageBooksTable();
 
-  // Fly camera to its new place and lift it to show the user
+  // Fly camera to its new shelf & lift it cleanly
   setTimeout(() => {
     const targetMesh = findBookMesh(m => m.userData && m.userData.book && m.userData.book.id === bookId);
     if (targetMesh) {
       focusOnBook(targetMesh);
     }
-  }, 400);
+  }, 280);
 }
 
 // ==========================================================================
@@ -3569,7 +6810,11 @@ async function onAddBookSubmit(e) {
   };
 
   if (customFace !== 'auto') newBook.customFace = customFace;
-  if (customRack !== 'auto') newBook.customRack = parseInt(customRack, 10);
+  if (customRack !== 'auto') {
+    newBook.customRack = parseInt(customRack, 10);
+    const matchedShelf = (state.shelves || []).find(s => !s.hidden && (getShelfFaceCategory(s, 'front') === category || getShelfFaceCategory(s, 'back') === category));
+    if (matchedShelf) newBook.customShelf = matchedShelf.name;
+  }
   if (customBay !== 'auto') newBook.customBay = parseInt(customBay, 10);
   if (customSlot !== 'auto') newBook.customSlot = parseInt(customSlot, 10);
 
@@ -3612,32 +6857,49 @@ async function onAddBookSubmit(e) {
 
 function renderManageBooksTable() {
   const tbody = document.getElementById('manage-books-tbody');
+  const changeLabel = window.t ? window.t('change_btn') : 'Move';
+  const slotPrefix = window.t ? window.t('slot_prefix') : 'Slot';
+  const confirmDelMsg = window.t ? window.t('confirm_delete') : 'Remove this book?';
+
   tbody.innerHTML = state.books.map(b => {
     const catObj = state.categories.find(c => c.id === b.category);
+    const catLabel = getCategoryDisplayName(b.category, true);
     const mesh = findBookMesh(m => m.userData && m.userData.book && m.userData.book.id === b.id);
     const slot = mesh ? mesh.userData.slot : null;
-    const rackText = slot ? slot.rackName : (b.customRack ? `റാക്ക് ${b.customRack}` : 'റാക്ക് 3');
-    const bayText = slot ? (slot.bay === 1 ? 'Bay 1' : 'Bay 2') : (b.customBay === 2 ? 'Bay 2' : 'Bay 1');
-    const slotText = slot ? `സ്ലോട്ട് ${slot.slotInBay}` : (b.customSlot ? `സ്ലോട്ട് ${b.customSlot}` : '1');
+
+    let locDisplay = '';
+    if (slot && slot.isWallShelf) {
+      const wsShort = window.t ? window.t('wall_shelf_short') : 'Wall Shelf';
+      const tierLbl = window.t ? window.t('tier_prefix') : 'Tier';
+      locDisplay = `${wsShort} • ${tierLbl} ${slot.tier || slot.rack} • ${slotPrefix} ${slot.slotInBay}`;
+    } else if (slot && slot.isFloorStack) {
+      const floorShort = window.t ? window.t('floor_stack_short') : 'Corner Floor';
+      locDisplay = `${floorShort} • Pile ${slot.stackPile} • Lv ${slot.stackLevel}`;
+    } else {
+      const rackText = slot ? getRackName(slot.rack) : (b.customRack ? getRackName(b.customRack) : getRackName(3));
+      const bayText = slot ? `Bay ${slot.bay}` : (b.customBay === 2 ? 'Bay 2' : 'Bay 1');
+      const slotText = slot ? `${slotPrefix} ${slot.slotInBay}` : (b.customSlot ? `${slotPrefix} ${b.customSlot}` : `${slotPrefix} 1`);
+      locDisplay = `${rackText} • ${bayText} • ${slotText}`;
+    }
 
     return `
       <tr>
         <td><strong>${b.title}</strong></td>
         <td>${b.author}</td>
-        <td><span style="color: ${catObj ? catObj.color : '#fff'}; font-weight:600;">${catObj ? catObj.name.split(' ')[0] : b.category}</span></td>
+        <td><span style="color: ${catObj ? catObj.color : '#fbbf24'}; font-weight:600;">${catLabel}</span></td>
         <td><code>${b.barcode}</code></td>
         <td>
-          <span class="location-chip" title="ഷെൽഫിലെ സ്ഥാനം">
+          <span class="location-chip">
             <i data-lucide="map-pin" style="width:12px;height:12px;display:inline-block;vertical-align:middle;margin-right:2px;"></i>
-            ${rackText} • ${bayText} • ${slotText}
+            ${locDisplay}
           </span>
         </td>
         <td>
           <div style="display:flex; gap:6px;">
-            <button class="edit-btn" data-id="${b.id}" title="സ്ഥാനം മാറ്റുക">
-              <i data-lucide="map-pin" style="width:13px;height:13px;display:inline-block;vertical-align:middle;"></i> മാറ്റുക
+            <button class="edit-btn" data-id="${b.id}" title="${changeLabel}">
+              <i data-lucide="map-pin" style="width:13px;height:13px;display:inline-block;vertical-align:middle;"></i> ${changeLabel}
             </button>
-            <button class="del-btn" data-id="${b.id}" title="നീക്കം ചെയ്യുക">
+            <button class="del-btn" data-id="${b.id}" title="Delete">
               <i data-lucide="trash-2" style="width:13px;height:13px;display:inline-block;vertical-align:middle;"></i>
             </button>
           </div>
@@ -3646,20 +6908,17 @@ function renderManageBooksTable() {
     `;
   }).join('');
 
-  // Edit location button handlers
   tbody.querySelectorAll('.edit-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       sfx.playClick();
-      const id = btn.dataset.id;
-      openEditLocationModal(id);
+      openEditLocationModal(btn.dataset.id);
     });
   });
 
-  // Delete button handlers
   tbody.querySelectorAll('.del-btn').forEach(btn => {
     btn.addEventListener('click', async () => {
       const id = btn.dataset.id;
-      if (confirm('ഈ ബുക്ക് ലൈബ്രറിയിൽ നിന്ന് നീക്കം ചെയ്യണമെന്നുറപ്പാണോ?')) {
+      if (confirm(confirmDelMsg)) {
         try {
           await fetch(`/api/books/${id}`, { method: 'DELETE' });
         } catch (e) { }
@@ -3676,9 +6935,579 @@ function renderManageBooksTable() {
   lucide.createIcons();
 }
 
+function updateEntranceStatsUI() {
+  const statsEl = document.getElementById('entrance-hero-stats');
+  if (!statsEl) return;
+  const bookCount = (state.books && state.books.length) || 0;
+  const activeCatSet = new Set();
+  (state.shelves || []).forEach(s => {
+    if (s.hidden) return;
+    if (s.category_mode === 'split') {
+      if (s.category_front) activeCatSet.add(s.category_front);
+      if (s.category_back) activeCatSet.add(s.category_back);
+    } else if (s.category) {
+      activeCatSet.add(s.category);
+    }
+  });
+  const colCount = activeCatSet.size || ((state.categories && state.categories.length) || 0);
+  const bWord = window.t ? window.t('stats_books_word') : 'books';
+  const cWord = window.t ? window.t('stats_collections_word') : 'collections';
+  statsEl.textContent = `${bookCount} ${bWord} · ${colCount} ${cWord}`;
+}
+
 function updateTotalBooksBadge() {
   const countEl = document.getElementById('total-books-count');
   if (countEl) countEl.textContent = state.books.length;
+  updateEntranceStatsUI();
+}
+
+// ==========================================================================
+// Miniature Library Map, Shelf Hide, Storage Bag Flight Animation & Reorder
+// ==========================================================================
+function syncShelfTransform3D(shelf) {
+  if (!state.libraryModel || !shelf || !shelf.three_pos) return;
+  const shelfObj = state.libraryModel.getObjectByName(shelf.name);
+  if (!shelfObj) return;
+
+  if (shelf.is_half) {
+    shelfObj.position.set(shelf.three_pos[0], -0.0575, shelf.three_pos[2] + 0.279);
+  } else {
+    shelfObj.position.set(shelf.three_pos[0], shelf.three_pos[1], shelf.three_pos[2]);
+  }
+  shelfObj.visible = !shelf.hidden;
+  shelfObj.scale.set(1, 1, 1);
+}
+
+function syncAllShelvesFromState() {
+  if (!state.libraryModel || !state.shelves) return;
+  state.shelves.forEach(s => syncShelfTransform3D(s));
+}
+
+function getHiddenBagShelves() {
+  return (state.shelves || [])
+    .filter(s => s.hidden)
+    .sort((a, b) => (a.bag_order || 999) - (b.bag_order || 999));
+}
+
+function updateBagCountersUI() {
+  const hiddenCount = (state.shelves || []).filter(s => s.hidden).length;
+  const drawerBadge = document.getElementById('drawer-bag-count');
+  if (drawerBadge) {
+    const suffix = window.t ? window.t('bag_count_suffix') : 'ബാഗിൽ';
+    drawerBadge.textContent = `${hiddenCount} ${suffix}`;
+  }
+  const dockCount = document.getElementById('bag-dock-count');
+  if (dockCount) dockCount.textContent = hiddenCount;
+}
+
+async function persistShelvesState(shelvesList) {
+  try {
+    await fetch('/api/shelves/state', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        shelves: shelvesList.map(s => ({
+          name: s.name,
+          hidden: !!s.hidden,
+          bag_order: s.bag_order ?? null,
+          three_pos: s.three_pos
+        }))
+      })
+    });
+  } catch (err) {
+    console.warn('Persist shelves state failed:', err);
+  }
+}
+
+function spawnFlyingBagGhost(sourceEl, targetEl, labelText) {
+  if (!sourceEl || !targetEl) return;
+  const sRect = sourceEl.getBoundingClientRect();
+  const tRect = targetEl.getBoundingClientRect();
+  if (sRect.width === 0 || tRect.width === 0) return;
+
+  const ghost = document.createElement('div');
+  ghost.className = 'flying-shelf-ghost';
+  ghost.textContent = labelText || '📚';
+  ghost.style.left = sRect.left + 'px';
+  ghost.style.top = sRect.top + 'px';
+  ghost.style.width = sRect.width + 'px';
+  ghost.style.height = sRect.height + 'px';
+  document.body.appendChild(ghost);
+
+  requestAnimationFrame(() => {
+    ghost.style.transition = 'all 0.48s cubic-bezier(0.22, 1, 0.36, 1)';
+    ghost.style.left = (tRect.left + tRect.width / 2 - 14) + 'px';
+    ghost.style.top = (tRect.top + tRect.height / 2 - 14) + 'px';
+    ghost.style.width = '28px';
+    ghost.style.height = '28px';
+    ghost.style.opacity = '0.2';
+    ghost.style.transform = 'scale(0.35) rotate(12deg)';
+  });
+
+  setTimeout(() => {
+    ghost.remove();
+    targetEl.classList.remove('bag-pop', 'bag-bounce');
+    void targetEl.offsetWidth;
+    targetEl.classList.add('bag-pop', 'bag-bounce');
+  }, 470);
+}
+
+function getShelfShortFaceLabel(shelf, face, forceEnglish = false) {
+  const catId = face === 'back' ? shelf.category_back : shelf.category_front;
+  const custom = face === 'back' ? shelf.custom_sticker_back : shelf.custom_sticker_front;
+  const cat = catId ? state.categories.find(c => c.id === catId) : null;
+
+  if (forceEnglish) {
+    if (cat && cat.name_en) return cat.name_en;
+    if (cat && cat.names && cat.names.en) return cat.names.en;
+    if (custom && custom.trim()) {
+      const asciiOnly = custom.replace(/[^\x20-\x7E\n]/g, ' ').replace(/\s+/g, ' ').trim();
+      if (asciiOnly) return asciiOnly;
+    }
+    return catId ? catId.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase()) : '';
+  }
+
+  if (custom && custom.trim()) return custom.replace(/\r?\n/g, ' ').trim();
+  return cat ? getCategoryDisplayName(cat.id, true) : '';
+}
+
+function updateMiniHintText() {
+  const hint = document.getElementById('mini-mode-hint');
+  if (!hint || !window.t) return;
+  if (state.miniPlaceBagShelf) {
+    hint.textContent = window.t('mini_hint_place_bag');
+  } else if (state.miniMode === 'swap') {
+    hint.textContent = state.miniSwapSource ? window.t('mini_hint_swap_pick2') : window.t('mini_hint_swap_pick1');
+  } else if (state.miniMode === 'view') {
+    hint.textContent = window.t('mini_hint_view');
+  } else {
+    hint.textContent = window.t('mini_hint_hide');
+  }
+}
+
+async function hideShelfToBagWithAnim(shelf, sourceCellEl = null) {
+  if (!shelf || shelf.hidden) return;
+  if (state.editingSticker && state.editingSticker.shelf.name === shelf.name) {
+    finishInlineStickerEdit(false);
+  }
+  sfx.playSwoosh();
+
+  const maxOrder = (state.shelves || []).reduce((m, s) => Math.max(m, s.bag_order || 0), 0);
+  shelf.hidden = true;
+  shelf.bag_order = maxOrder + 1;
+
+  const bagDockIcon = document.getElementById('bag-dock-icon');
+  spawnFlyingBagGhost(sourceCellEl, bagDockIcon, shelf.name.replace(/_/g, ' ').slice(0, 10));
+
+  // Animate 3D shelf shrinking into bag & hide its books
+  if (state.libraryModel) {
+    const shelfObj = state.libraryModel.getObjectByName(shelf.name);
+    if (shelfObj) {
+      gsap.to(shelfObj.scale, {
+        x: 0.05, y: 0.05, z: 0.05,
+        duration: 0.42,
+        ease: 'power2.in',
+        onComplete: () => {
+          shelfObj.visible = false;
+          shelfObj.scale.set(1, 1, 1);
+        }
+      });
+    }
+  }
+  if (booksGroup) {
+    booksGroup.children.forEach(bm => {
+      if (bm.userData && bm.userData.shelfName === shelf.name) {
+        gsap.to(bm.scale, {
+          x: 0.05, y: 0.05, z: 0.05,
+          duration: 0.36,
+          ease: 'power2.in',
+          onComplete: () => { bm.visible = false; }
+        });
+      }
+    });
+  }
+
+  updateBagCountersUI();
+  renderMiniatureFloorMap();
+  setTimeout(() => rebuildAll3DBooks(), 450);
+  await persistShelvesState([shelf]);
+}
+
+async function restoreShelfFromBagWithAnim(shelf, targetThreePos = null) {
+  if (!shelf) return;
+  sfx.playSlide();
+
+  if (targetThreePos && Array.isArray(targetThreePos)) {
+    shelf.three_pos = [...targetThreePos];
+  } else if (shelf.default_three_pos) {
+    shelf.three_pos = [...shelf.default_three_pos];
+  }
+  shelf.hidden = false;
+  shelf.bag_order = null;
+  state.miniPlaceBagShelf = null;
+
+  if (state.libraryModel) {
+    const shelfObj = state.libraryModel.getObjectByName(shelf.name);
+    if (shelfObj) {
+      syncShelfTransform3D(shelf);
+      shelfObj.visible = true;
+      shelfObj.scale.set(0.05, 0.05, 0.05);
+      gsap.to(shelfObj.scale, { x: 1, y: 1, z: 1, duration: 0.5, ease: 'back.out(1.4)' });
+    }
+  }
+
+  updateBagCountersUI();
+  updateMiniHintText();
+  renderMiniatureFloorMap();
+  rebuildAll3DBooks();
+  setupShelfInteractionBoxes();
+  await persistShelvesState([shelf]);
+}
+
+async function swapTwoShelvesPositions(shelfA, shelfB) {
+  if (!shelfA || !shelfB || shelfA.name === shelfB.name) return;
+  sfx.playSlide();
+
+  const posA = [...shelfA.three_pos];
+  const posB = [...shelfB.three_pos];
+
+  shelfA.three_pos = posB;
+  shelfB.three_pos = posA;
+
+  // If shelfA was hidden in the bag and placed onto shelfB's slot, unpack shelfA & pack shelfB (unless B was already empty/hidden)
+  const changed = [shelfA, shelfB];
+  if (shelfA.hidden && !shelfB.hidden) {
+    shelfA.hidden = false;
+    shelfA.bag_order = null;
+    const maxOrder = (state.shelves || []).reduce((m, s) => Math.max(m, s.bag_order || 0), 0);
+    shelfB.hidden = true;
+    shelfB.bag_order = maxOrder + 1;
+  } else if (shelfA.hidden && shelfB.hidden) {
+    shelfA.hidden = false;
+    shelfA.bag_order = null;
+  }
+
+  changed.forEach(s => {
+    if (!state.libraryModel) return;
+    const obj = state.libraryModel.getObjectByName(s.name);
+    if (obj) {
+      const targetY = s.is_half ? -0.0575 : s.three_pos[1];
+      const targetZ = s.is_half ? s.three_pos[2] + 0.279 : s.three_pos[2];
+      obj.visible = !s.hidden;
+      gsap.to(obj.position, { x: s.three_pos[0], y: targetY, z: targetZ, duration: 0.55, ease: 'power2.inOut' });
+    }
+  });
+
+  state.miniSwapSource = null;
+  state.miniPlaceBagShelf = null;
+  updateBagCountersUI();
+  updateMiniHintText();
+  renderMiniatureFloorMap();
+  rebuildAll3DBooks();
+  setupShelfInteractionBoxes();
+  await persistShelvesState(changed);
+}
+
+async function reorderBagShelf(shelfName, delta) {
+  const bagged = getHiddenBagShelves();
+  const idx = bagged.findIndex(s => s.name === shelfName);
+  const newIdx = idx + delta;
+  if (idx < 0 || newIdx < 0 || newIdx >= bagged.length) return;
+  sfx.playClick();
+
+  const temp = bagged[idx];
+  bagged[idx] = bagged[newIdx];
+  bagged[newIdx] = temp;
+  bagged.forEach((s, i) => { s.bag_order = i + 1; });
+  renderStorageBagList();
+  await persistShelvesState(bagged);
+}
+
+async function restoreAllShelvesReset() {
+  sfx.playSuccess();
+  const changed = [];
+  (state.shelves || []).forEach(s => {
+    s.hidden = false;
+    s.bag_order = null;
+    if (s.default_three_pos) s.three_pos = [...s.default_three_pos];
+    syncShelfTransform3D(s);
+    changed.push(s);
+  });
+  state.miniSwapSource = null;
+  state.miniPlaceBagShelf = null;
+  updateBagCountersUI();
+  updateMiniHintText();
+  renderMiniatureFloorMap();
+  rebuildAll3DBooks();
+  setupShelfInteractionBoxes();
+  await persistShelvesState(changed);
+}
+
+function renderStorageBagList() {
+  const listEl = document.getElementById('bag-shelves-list');
+  if (!listEl) return;
+  const bagged = getHiddenBagShelves();
+  updateBagCountersUI();
+
+  if (bagged.length === 0) {
+    const emptyMsg = window.t ? window.t('bag_empty') : 'ബാഗിൽ ഷെൽഫുകളൊന്നുമില്ല';
+    listEl.innerHTML = `<div class="bag-empty-msg">${emptyMsg}</div>`;
+    return;
+  }
+
+  const restoreText = window.t ? window.t('bag_restore_orig') : '↩️ പഴയ സ്ഥലത്ത്';
+  const placeText = window.t ? window.t('bag_place_other') : '📍 വേറൊരു സ്ഥലത്ത്';
+
+  listEl.innerHTML = bagged.map((s, idx) => {
+    const fLabel = getShelfShortFaceLabel(s, 'front');
+    const bLabel = getShelfShortFaceLabel(s, 'back');
+    const summary = [bLabel, fLabel].filter(Boolean).join(' / ') || s.name.replace(/_/g, ' ');
+    const isPlacing = state.miniPlaceBagShelf && state.miniPlaceBagShelf.name === s.name;
+    const nums = [s.diagram_front && `#${s.diagram_front}`, s.diagram_back && `#${s.diagram_back}`].filter(Boolean).join(',');
+    return `
+      <div class="bag-item-card ${isPlacing ? 'is-place-selected' : ''}" data-shelf="${s.name}">
+        <div>
+          <div style="font-weight: 700;">${nums ? `[${nums}] ` : ''}${summary}</div>
+          <div style="font-size: 0.68rem; color: #94a3b8;">${s.side.toUpperCase()} • Row ${s.row} • Shelf ${s.shelf}</div>
+        </div>
+        <div class="bag-item-actions">
+          <button type="button" class="bag-act-btn bag-up-btn" data-shelf="${s.name}" ${idx === 0 ? 'disabled' : ''} title="മുകളിലേക്ക്">↑</button>
+          <button type="button" class="bag-act-btn bag-down-btn" data-shelf="${s.name}" ${idx === bagged.length - 1 ? 'disabled' : ''} title="താഴേക്ക്">↓</button>
+          <button type="button" class="bag-act-btn bag-restore-btn" data-shelf="${s.name}">${restoreText}</button>
+          <button type="button" class="bag-act-btn bag-place-btn" data-shelf="${s.name}">${placeText}</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  listEl.querySelectorAll('.bag-up-btn').forEach(b => b.addEventListener('click', () => reorderBagShelf(b.dataset.shelf, -1)));
+  listEl.querySelectorAll('.bag-down-btn').forEach(b => b.addEventListener('click', () => reorderBagShelf(b.dataset.shelf, +1)));
+  listEl.querySelectorAll('.bag-restore-btn').forEach(b => {
+    b.addEventListener('click', () => {
+      const s = state.shelfMap[b.dataset.shelf];
+      if (s) restoreShelfFromBagWithAnim(s);
+    });
+  });
+  listEl.querySelectorAll('.bag-place-btn').forEach(b => {
+    b.addEventListener('click', () => {
+      const s = state.shelfMap[b.dataset.shelf];
+      if (!s) return;
+      sfx.playClick();
+      state.miniPlaceBagShelf = (state.miniPlaceBagShelf && state.miniPlaceBagShelf.name === s.name) ? null : s;
+      updateMiniHintText();
+      renderStorageBagList();
+    });
+  });
+}
+
+function renderMiniatureFloorMap() {
+  const container = document.getElementById('miniature-floor-map');
+  if (!container) return;
+
+  const renderCell = (s) => {
+    if (!s) return '<div></div>';
+    // Strictly crisp English-only labels inside Miniature Floor Map
+    const fLabel = getShelfShortFaceLabel(s, 'front', true);
+    const bLabel = getShelfShortFaceLabel(s, 'back', true);
+    const bText = (s.diagram_back ? `#${s.diagram_back} ` : '') + (bLabel || '—');
+    const fText = (s.diagram_front ? `#${s.diagram_front} ` : '') + (fLabel || '—');
+    const isSwapSrc = state.miniSwapSource && state.miniSwapSource.name === s.name;
+    const cls = [
+      'mini-shelf-cell',
+      s.is_half ? 'is-half' : '',
+      s.hidden ? 'is-hidden-slot' : '',
+      isSwapSrc ? 'is-swap-selected' : ''
+    ].filter(Boolean).join(' ');
+
+    return `
+      <div class="${cls}" data-shelf="${s.name}" title="${s.name}">
+        <div class="mini-face-tag back">${bText}</div>
+        <div style="font-size:0.58rem; color:#64748b;">${s.hidden ? '🎒 Hidden' : `R${s.row}·S${s.shelf}`}</div>
+        <div class="mini-face-tag front">${fText}</div>
+      </div>
+    `;
+  };
+
+  // Build rows sorted visually from Back Wall (Row 1 at top) down to Door (Row 9/8 at bottom)
+  // Using live spatial X order so even after Reorder/Swap, map reflects actual 3D positions!
+  const buildWingHtml = (side, maxRow) => {
+    const rowZs = [-6.36, -4.87, -3.38, -1.89, -0.40, 1.09, 2.58, 4.07, 5.56];
+    const rowsHtml = [];
+    for (let r = 1; r <= maxRow; r++) {
+      const targetZ = rowZs[r - 1];
+      const rowShelves = state.shelves
+        .filter(s => {
+          const isLeftPos = s.three_pos[0] < 0;
+          const matchesWing = side === 'left' ? isLeftPos : !isLeftPos;
+          const matchesRowZ = Math.abs(s.three_pos[2] - targetZ) < 0.72;
+          return matchesWing && matchesRowZ;
+        })
+        .sort((a, b) => a.three_pos[0] - b.three_pos[0]);
+      let cells = ['', '', ''];
+      if (rowShelves.length >= 3) {
+        cells = rowShelves.slice(0, 3).map(renderCell);
+      } else if (side === 'left') {
+        cells = [renderCell(rowShelves[0]), renderCell(rowShelves[1]), '<div></div>'];
+      } else {
+        cells = ['<div></div>', renderCell(rowShelves[0]), renderCell(rowShelves[1])];
+      }
+      rowsHtml.push(`<div class="mini-row">${cells.join('')}</div>`);
+    }
+    return rowsHtml.join('');
+  };
+
+  container.innerHTML = `
+    <div class="mini-map-grid">
+      <div class="mini-wing mini-wing-left">${buildWingHtml('left', 9)}</div>
+      <div class="mini-aisle">AISLE</div>
+      <div class="mini-wing mini-wing-right">${buildWingHtml('right', 8)}</div>
+    </div>
+    <div class="mini-door-bar">🚪 ENTRANCE DOOR</div>
+  `;
+
+  container.querySelectorAll('.mini-shelf-cell').forEach(cell => {
+    cell.addEventListener('click', () => {
+      const shelf = state.shelfMap[cell.dataset.shelf];
+      if (!shelf) return;
+
+      // Priority 1: If user picked a bagged shelf to place into this slot
+      if (state.miniPlaceBagShelf) {
+        swapTwoShelvesPositions(state.miniPlaceBagShelf, shelf);
+        return;
+      }
+
+      if (state.miniMode === 'hide') {
+        if (shelf.hidden) restoreShelfFromBagWithAnim(shelf);
+        else hideShelfToBagWithAnim(shelf, cell);
+      } else if (state.miniMode === 'swap') {
+        sfx.playClick();
+        if (!state.miniSwapSource) {
+          state.miniSwapSource = shelf;
+          updateMiniHintText();
+          renderMiniatureFloorMap();
+        } else if (state.miniSwapSource.name === shelf.name) {
+          state.miniSwapSource = null;
+          updateMiniHintText();
+          renderMiniatureFloorMap();
+        } else {
+          swapTwoShelvesPositions(state.miniSwapSource, shelf);
+        }
+      } else if (state.miniMode === 'view') {
+        sfx.playClick();
+        document.getElementById('miniature-library-modal').style.display = 'none';
+        if (shelf.hidden) return;
+        const centerZ = shelf.three_pos[2] + 0.279;
+        state.isOverviewMode = false;
+        gsap.to(camera.position, { x: shelf.three_pos[0], y: 1.55, z: centerZ + 0.78, duration: 1.2, ease: 'power2.inOut' });
+        if (controls && controls.target) gsap.to(controls.target, { x: shelf.three_pos[0], y: 1.45, z: centerZ, duration: 1.3, ease: 'power2.inOut' });
+      }
+    });
+  });
+
+  renderStorageBagList();
+  updateMiniHintText();
+}
+
+function openMiniatureLibraryModal() {
+  const modal = document.getElementById('miniature-library-modal');
+  if (!modal) return;
+  state.miniSwapSource = null;
+  state.miniPlaceBagShelf = null;
+  modal.style.display = 'flex';
+  renderMiniatureFloorMap();
+  if (window.lucide && window.lucide.createIcons) lucide.createIcons();
+}
+
+// Bind Miniature Library Modal Controls
+(function bindMiniatureControls() {
+  const modal = document.getElementById('miniature-library-modal');
+  const closeBtn = document.getElementById('close-miniature-modal-btn');
+  const doneBtn = document.getElementById('mini-done-btn');
+  const restoreAllBtn = document.getElementById('mini-restore-all-btn');
+
+  if (closeBtn) closeBtn.addEventListener('click', () => { if (modal) modal.style.display = 'none'; });
+  if (doneBtn) doneBtn.addEventListener('click', () => { if (modal) modal.style.display = 'none'; });
+  if (restoreAllBtn) restoreAllBtn.addEventListener('click', restoreAllShelvesReset);
+
+  document.querySelectorAll('.mini-mode-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      sfx.playClick();
+      document.querySelectorAll('.mini-mode-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      state.miniMode = btn.dataset.miniMode || 'hide';
+      state.miniSwapSource = null;
+      state.miniPlaceBagShelf = null;
+      updateMiniHintText();
+      renderMiniatureFloorMap();
+    });
+  });
+})();
+
+// ==========================================================================
+// Keyboard & On-Screen D-Pad Walk System (Go wherever you want)
+// ==========================================================================
+const walkKeys = { forward: false, backward: false, left: false, right: false };
+
+window.addEventListener('keydown', (e) => {
+  if (state.editingSticker) return;
+  if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
+  if (document.body.classList.contains('at-entrance')) return;
+  if (state.isOverviewMode) return;
+
+  if (e.code === 'KeyW' || e.code === 'ArrowUp') walkKeys.forward = true;
+  if (e.code === 'KeyS' || e.code === 'ArrowDown') walkKeys.backward = true;
+  if (e.code === 'KeyA' || e.code === 'ArrowLeft') walkKeys.left = true;
+  if (e.code === 'KeyD' || e.code === 'ArrowRight') walkKeys.right = true;
+});
+
+window.addEventListener('keyup', (e) => {
+  if (e.code === 'KeyW' || e.code === 'ArrowUp') walkKeys.forward = false;
+  if (e.code === 'KeyS' || e.code === 'ArrowDown') walkKeys.backward = false;
+  if (e.code === 'KeyA' || e.code === 'ArrowLeft') walkKeys.left = false;
+  if (e.code === 'KeyD' || e.code === 'ArrowRight') walkKeys.right = false;
+});
+
+function updateKeyboardWalk() {
+  if (!camera || !controls || !isDoorOpen) return;
+  if (state.editingSticker) return;
+  if (document.body.classList.contains('at-entrance')) return;
+  if (state.isOverviewMode) return;
+  if (!walkKeys.forward && !walkKeys.backward && !walkKeys.left && !walkKeys.right) return;
+
+  const moveSpeed = 0.08;
+  const forward = new THREE.Vector3();
+  camera.getWorldDirection(forward);
+  forward.y = 0;
+  if (forward.lengthSq() < 0.01) forward.set(0, 0, -1);
+  forward.normalize();
+
+  const right = new THREE.Vector3();
+  right.crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize();
+
+  const delta = new THREE.Vector3();
+  if (walkKeys.forward) delta.add(forward);
+  if (walkKeys.backward) delta.sub(forward);
+  if (walkKeys.right) delta.add(right);
+  if (walkKeys.left) delta.sub(right);
+
+  if (delta.lengthSq() > 0) {
+    delta.normalize().multiplyScalar(moveSpeed);
+
+    const maxX = (state.roomArchitecture.wallDistance || 0.80) + 6.3;
+    const maxZ = 6.8;
+    const minZ = -((state.roomArchitecture.wallLength || 0.00) + 7.1);
+
+    const newX = THREE.MathUtils.clamp(camera.position.x + delta.x, -maxX, maxX);
+    const newZ = THREE.MathUtils.clamp(camera.position.z + delta.z, minZ, maxZ);
+
+    const actualMoveX = newX - camera.position.x;
+    const actualMoveZ = newZ - camera.position.z;
+
+    camera.position.x = newX;
+    camera.position.z = newZ;
+    controls.target.x += actualMoveX;
+    controls.target.z += actualMoveZ;
+  }
 }
 
 // ==========================================================================
@@ -3687,7 +7516,18 @@ function updateTotalBooksBadge() {
 function animate() {
   requestAnimationFrame(animate);
 
+  // Smooth walk motion via WASD / Arrow keys or On-screen D-pad
+  updateKeyboardWalk();
+
   if (controls && controls.enabled) {
+    controls.update();
+  }
+
+  // Gentle breathing arrival sway at entrance idle (stops cleanly when animating, zoomed on plaque, or inside)
+  if (camera && controls && document.body.classList.contains('at-entrance') && !isDoorOpen && !state.isDoorAnimating && !state.isInspectingPlaque && !state.isEntranceAnimating) {
+    const t = Date.now() * 0.0008;
+    camera.position.x = -0.68 + Math.sin(t) * 0.024;
+    camera.position.y = 1.32 + Math.cos(t * 0.78) * 0.010;
     controls.update();
   }
 
@@ -3704,9 +7544,16 @@ function animate() {
     }
   }
 
-  // Dynamic ceiling visibility: Hide ceiling ONLY when viewing from Overview mode
+  // Dynamic ceiling & exterior facade seam visibility
   if (state.ceilingGroup && camera) {
     state.ceilingGroup.visible = !state.isOverviewMode;
+  }
+  if (scene && camera) {
+    const showExtSeams = !state.isOverviewMode && camera.position.z > 6.8;
+    const extTop = scene.getObjectByName('ExteriorFacadeUpperBand');
+    const extBot = scene.getObjectByName('ExteriorFacadeLowerSeal');
+    if (extTop) extTop.visible = showExtSeams;
+    if (extBot) extBot.visible = showExtSeams;
   }
 
   // Gentle floating animation on focused book
@@ -3715,11 +7562,860 @@ function animate() {
     state.focusedBookMesh.position.y += Math.sin(time) * 0.0004;
   }
 
+  // Blinking caret timer for live inline 3D sticker typing
+  if (state.editingSticker) {
+    const now = performance.now();
+    if (now - state.editingSticker.lastBlink > 480) {
+      state.editingSticker.lastBlink = now;
+      state.editingSticker.caretVisible = !state.editingSticker.caretVisible;
+      updateBuiltinShelfSticker(state.editingSticker.shelf, state.editingSticker.face);
+    }
+  }
+
   if (renderer && scene && camera) {
     renderer.render(scene, camera);
   }
 }
 
+// ==========================================================================
+// Material Grading & Custom Texture Studio (Shelf, Wall, Floor & All Ceiling Parts)
+// ==========================================================================
+const MATERIAL_STUDIO_KEY = 'smart_library_material_studio_v3';
+
+const ALL_STUDIO_PARTS = [
+  'steel', 'wood', 'walls', 'floor',
+  'ceiling_slab', 'ceiling_beams', 'ceiling_led', 'ceiling_bezels', 'ceiling_bulbs'
+];
+
+const MATERIAL_PRESETS = {
+  steel: [
+    { id: 'default', label: 'Default Steel', swatch: 'linear-gradient(135deg, #94a3b8, #475569)', hex: '#889190', roughness: null, metalness: null, pattern: 'brushed' },
+    { id: 'brushed_silver', label: 'Brushed Silver', swatch: 'linear-gradient(135deg, #e2e8f0, #94a3b8)', hex: '#cbd5e1', roughness: 0.25, metalness: 0.78, pattern: 'brushed' },
+    { id: 'matte_noir', label: 'Matte Noir', swatch: 'linear-gradient(135deg, #27272a, #09090b)', hex: '#262932', roughness: 0.58, metalness: 0.35, pattern: 'powder' },
+    { id: 'champagne', label: 'Champagne Gold', swatch: 'linear-gradient(135deg, #fde68a, #b45309)', hex: '#d6b48a', roughness: 0.3, metalness: 0.65, pattern: 'brushed' },
+    { id: 'cobalt_steel', label: 'Royal Cobalt', swatch: 'linear-gradient(135deg, #3b82f6, #1e3a8a)', hex: '#2f5aa8', roughness: 0.36, metalness: 0.52, pattern: 'powder' }
+  ],
+  wood: [
+    { id: 'default', label: 'Default Teak', swatch: 'linear-gradient(135deg, #d99b52, #854d1e)', hex: '#b67942', roughness: null, metalness: null, pattern: 'grain' },
+    { id: 'dark_walnut', label: 'Dark Walnut', swatch: 'linear-gradient(135deg, #5c3a21, #2e180a)', hex: '#4a2c18', roughness: 0.28, metalness: 0.08, pattern: 'grain' },
+    { id: 'golden_oak', label: 'Golden Oak', swatch: 'linear-gradient(135deg, #f3c683, #b97d3b)', hex: '#cfa062', roughness: 0.26, metalness: 0.08, pattern: 'grain' },
+    { id: 'nordic_ash', label: 'Nordic Ash', swatch: 'linear-gradient(135deg, #ede0cc, #c4ad8d)', hex: '#d9ccb4', roughness: 0.34, metalness: 0.04, pattern: 'grain' },
+    { id: 'mahogany', label: 'Mahogany', swatch: 'linear-gradient(135deg, #8b2e2e, #4a1212)', hex: '#762420', roughness: 0.24, metalness: 0.1, pattern: 'grain' }
+  ],
+  walls: [
+    { id: 'default', label: 'Default Paint', swatch: 'linear-gradient(135deg, #cfd7e3, #98a8c0)', hex: '#aab8cb', roughness: null, metalness: null, pattern: 'plaster' },
+    { id: 'warm_cream', label: 'Warm Ivory', swatch: 'linear-gradient(135deg, #faf4e6, #e6dcc8)', hex: '#f0e7d5', roughness: 0.88, metalness: 0.02, pattern: 'plaster' },
+    { id: 'sage_mint', label: 'Sage Mint', swatch: 'linear-gradient(135deg, #b8d4c8, #7ca395)', hex: '#9abeb0', roughness: 0.85, metalness: 0.02, pattern: 'plaster' },
+    { id: 'sky_plaster', label: 'Soft Sky', swatch: 'linear-gradient(135deg, #bfdbfe, #60a5fa)', hex: '#93c5fd', roughness: 0.84, metalness: 0.02, pattern: 'plaster' },
+    { id: 'terracotta', label: 'Sand Blush', swatch: 'linear-gradient(135deg, #e7bba3, #b97c5d)', hex: '#d49a7e', roughness: 0.86, metalness: 0.02, pattern: 'plaster' },
+    { id: 'charcoal_wall', label: 'Modern Grey', swatch: 'linear-gradient(135deg, #475569, #1e293b)', hex: '#334155', roughness: 0.88, metalness: 0.04, pattern: 'concrete' }
+  ],
+  floor: [
+    { id: 'default', label: 'Default Clean', swatch: 'linear-gradient(135deg, #161f30, #0a0e17)', hex: '#111824', pattern: 'tile' },
+    { id: 'marble_granite', label: 'Marble Granite', swatch: 'linear-gradient(135deg, #374151, #111827, #cbd5e1)', hex: '#1f2937', pattern: 'tile' },
+    { id: 'white_carrara', label: 'White Carrara', swatch: 'linear-gradient(135deg, #f8fafc, #cbd5e1)', hex: '#e2e8f0', pattern: 'tile' },
+    { id: 'warm_cream', label: 'Cream Porcelain', swatch: 'linear-gradient(135deg, #efe4d2, #c4aa89)', hex: '#decbb0', pattern: 'tile' },
+    { id: 'anti_slip', label: 'Anti-Slip Grip', swatch: 'radial-gradient(circle, #334155 2px, #111827 3px)', hex: '#18202f', pattern: 'tile' }
+  ],
+  ceiling_slab: [
+    { id: 'default', label: 'Default Acoustic', swatch: 'linear-gradient(135deg, #232a3a, #111520)', hex: '#181c26', roughness: 0.88, pattern: 'plaster' },
+    { id: 'warm_ivory', label: 'Warm Plaster', swatch: 'linear-gradient(135deg, #e5dfd5, #c8bfb2)', hex: '#dcd5c9', roughness: 0.86, pattern: 'plaster' },
+    { id: 'concrete', label: 'Exposed Concrete', swatch: 'linear-gradient(135deg, #64748b, #475569)', hex: '#4b5563', roughness: 0.9, pattern: 'concrete' },
+    { id: 'midnight', label: 'Deep Night', swatch: 'linear-gradient(135deg, #0f172a, #020617)', hex: '#0b1120', roughness: 0.82, pattern: 'plaster' },
+    { id: 'soft_sage', label: 'Acoustic Sage', swatch: 'linear-gradient(135deg, #718f84, #4c645c)', hex: '#5f7d72', roughness: 0.86, pattern: 'plaster' }
+  ],
+  ceiling_beams: [
+    { id: 'default', label: 'Default Dark Teak', swatch: 'linear-gradient(135deg, #4b3324, #21150e)', hex: '#2b1e16', roughness: 0.35, pattern: 'grain' },
+    { id: 'golden_oak', label: 'Natural Oak', swatch: 'linear-gradient(135deg, #d4a36a, #946331)', hex: '#b6834c', roughness: 0.32, pattern: 'grain' },
+    { id: 'matte_white', label: 'Crisp White', swatch: 'linear-gradient(135deg, #f8fafc, #cbd5e1)', hex: '#e2e8f0', roughness: 0.52, pattern: 'plaster' },
+    { id: 'espresso', label: 'Dark Espresso', swatch: 'linear-gradient(135deg, #271a14, #0f0906)', hex: '#1a110d', roughness: 0.3, pattern: 'grain' },
+    { id: 'brushed_alu', label: 'Graphite Metal', swatch: 'linear-gradient(135deg, #64748b, #334155)', hex: '#475569', roughness: 0.35, pattern: 'brushed' }
+  ],
+  ceiling_led: [
+    { id: 'default', label: 'Warm Ivory LED', swatch: 'linear-gradient(135deg, #fffbe8, #fde68a)', hex: '#fffaed', pattern: 'glow' },
+    { id: 'daylight', label: 'Cool Daylight', swatch: 'linear-gradient(135deg, #ffffff, #bae6fd)', hex: '#e0f2fe', pattern: 'glow' },
+    { id: 'amber_gold', label: 'Amber Gold', swatch: 'linear-gradient(135deg, #fcd34d, #d97706)', hex: '#fbbf24', pattern: 'glow' },
+    { id: 'sky_cyan', label: 'Neon Cyan', swatch: 'linear-gradient(135deg, #67e8f9, #0284c7)', hex: '#38bdf8', pattern: 'glow' },
+    { id: 'violet_cove', label: 'Royal Violet', swatch: 'linear-gradient(135deg, #c4b5fd, #7c3aed)', hex: '#a78bfa', pattern: 'glow' }
+  ],
+  ceiling_bezels: [
+    { id: 'default', label: 'Graphite Ring', swatch: 'linear-gradient(135deg, #475569, #1e293b)', hex: '#334155', roughness: 0.3, metalness: 0.7, pattern: 'brushed' },
+    { id: 'chrome', label: 'Bright Chrome', swatch: 'linear-gradient(135deg, #f8fafc, #94a3b8)', hex: '#cbd5e1', roughness: 0.18, metalness: 0.88, pattern: 'brushed' },
+    { id: 'brass_ring', label: 'Satin Brass', swatch: 'linear-gradient(135deg, #fde047, #a16207)', hex: '#d4af37', roughness: 0.25, metalness: 0.78, pattern: 'brushed' },
+    { id: 'copper_ring', label: 'Warm Copper', swatch: 'linear-gradient(135deg, #fb923c, #9a3412)', hex: '#c26b3d', roughness: 0.28, metalness: 0.75, pattern: 'brushed' },
+    { id: 'matte_black', label: 'Matte Black', swatch: 'linear-gradient(135deg, #1f2937, #030712)', hex: '#111827', roughness: 0.55, metalness: 0.35, pattern: 'powder' }
+  ],
+  ceiling_bulbs: [
+    { id: 'default', label: 'Warm 3000K', swatch: 'radial-gradient(circle, #fffef5, #fde68a)', hex: '#fff6dd', lightHex: '#fff1dc', pattern: 'glow' },
+    { id: 'daylight_5k', label: 'Pure 5500K', swatch: 'radial-gradient(circle, #ffffff, #dbeafe)', hex: '#f0f7ff', lightHex: '#f1f5f9', pattern: 'glow' },
+    { id: 'golden_2700', label: 'Cozy Amber', swatch: 'radial-gradient(circle, #fef3c7, #f59e0b)', hex: '#fde68a', lightHex: '#fed7aa', pattern: 'glow' },
+    { id: 'cool_ice', label: 'Ice Blue', swatch: 'radial-gradient(circle, #ecfeff, #38bdf8)', hex: '#bae6fd', lightHex: '#bae6fd', pattern: 'glow' },
+    { id: 'emerald_spot', label: 'Mint Accent', swatch: 'radial-gradient(circle, #ecfdf5, #34d399)', hex: '#a7f3d0', lightHex: '#a7f3d0', pattern: 'glow' }
+  ]
+};
+
+const DEFAULT_PART_COLORS = {
+  steel: '#3b82f6',
+  wood: '#b45309',
+  walls: '#cbd5e1',
+  floor: '#94a3b8',
+  ceiling_slab: '#64748b',
+  ceiling_beams: '#92400e',
+  ceiling_led: '#fde047',
+  ceiling_bezels: '#d4af37',
+  ceiling_bulbs: '#fef08a'
+};
+
+function getDefaultPartSettings(part = 'steel') {
+  return {
+    preset: 'default',
+    saturation: 100,
+    contrast: 100,
+    brightness: 100,
+    colorGrade: DEFAULT_PART_COLORS[part] || '#3b82f6',
+    gradeStrength: 0,
+    customDataUrl: null
+  };
+}
+
+let activeStudioPart = 'steel';
+let studioState = (() => {
+  const initObj = {};
+  ALL_STUDIO_PARTS.forEach(p => { initObj[p] = getDefaultPartSettings(p); });
+  try {
+    const raw = localStorage.getItem(MATERIAL_STUDIO_KEY) || localStorage.getItem('smart_library_material_studio_v2');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      ALL_STUDIO_PARTS.forEach(p => {
+        if (parsed[p]) initObj[p] = { ...getDefaultPartSettings(p), ...parsed[p] };
+      });
+    }
+  } catch (e) { }
+  return initObj;
+})();
+
+function saveStudioState() {
+  try {
+    localStorage.setItem(MATERIAL_STUDIO_KEY, JSON.stringify(studioState));
+  } catch (e) {
+    console.warn('Could not save material settings to storage:', e);
+  }
+}
+
+function isPartDefault(cfg) {
+  return (
+    cfg &&
+    cfg.preset === 'default' &&
+    cfg.saturation === 100 &&
+    cfg.contrast === 100 &&
+    cfg.brightness === 100 &&
+    cfg.gradeStrength === 0 &&
+    !cfg.customDataUrl
+  );
+}
+
+function drawProceduralBaseCanvas(ctx, w, h, pattern, baseHex) {
+  ctx.fillStyle = baseHex || '#889190';
+  ctx.fillRect(0, 0, w, h);
+
+  if (pattern === 'grain') {
+    for (let i = 0; i < 95; i++) {
+      const y = (i / 95) * h;
+      ctx.strokeStyle = i % 3 === 0 ? 'rgba(0,0,0,0.16)' : 'rgba(255,255,255,0.07)';
+      ctx.lineWidth = 1 + (i % 4);
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.bezierCurveTo(w * 0.33, y + Math.sin(i) * 8, w * 0.66, y - Math.cos(i) * 8, w, y);
+      ctx.stroke();
+    }
+  } else if (pattern === 'brushed') {
+    for (let i = 0; i < 180; i++) {
+      const y = (i / 180) * h;
+      ctx.strokeStyle = i % 2 === 0 ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.10)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(w, y);
+      ctx.stroke();
+    }
+  } else if (pattern === 'glow') {
+    const gr = ctx.createRadialGradient(w / 2, h / 2, 16, w / 2, h / 2, w * 0.7);
+    gr.addColorStop(0, '#ffffff');
+    gr.addColorStop(0.55, baseHex || '#fffaed');
+    gr.addColorStop(1, baseHex || '#fde68a');
+    ctx.fillStyle = gr;
+    ctx.fillRect(0, 0, w, h);
+  } else if (pattern === 'powder' || pattern === 'plaster' || pattern === 'concrete') {
+    for (let i = 0; i < 650; i++) {
+      const rx = (Math.sin(i * 12.9898) * 43758.5453) % 1;
+      const ry = (Math.sin(i * 78.233) * 43758.5453) % 1;
+      const px = Math.abs(rx) * w;
+      const py = Math.abs(ry) * h;
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.07)';
+      ctx.fillRect(px, py, pattern === 'concrete' ? 4 : 2, pattern === 'concrete' ? 4 : 2);
+    }
+  }
+}
+
+function buildGradedCanvas(baseImageOrNull, pattern, baseHex, cfg) {
+  const stage1 = document.createElement('canvas');
+  stage1.width = 512;
+  stage1.height = 512;
+  const sCtx = stage1.getContext('2d');
+
+  if (baseImageOrNull) {
+    sCtx.drawImage(baseImageOrNull, 0, 0, 512, 512);
+  } else {
+    drawProceduralBaseCanvas(sCtx, 512, 512, pattern || 'plaster', baseHex);
+  }
+
+  const mixAmt = Math.max(0, Math.min(1, (cfg.gradeStrength || 0) / 100));
+  if (mixAmt > 0 && cfg.colorGrade) {
+    sCtx.save();
+    sCtx.globalCompositeOperation = 'source-over';
+    sCtx.globalAlpha = mixAmt * 0.78;
+    sCtx.fillStyle = cfg.colorGrade;
+    sCtx.fillRect(0, 0, 512, 512);
+
+    sCtx.globalCompositeOperation = 'soft-light';
+    sCtx.globalAlpha = mixAmt * 0.45;
+    sCtx.fillStyle = cfg.colorGrade;
+    sCtx.fillRect(0, 0, 512, 512);
+    sCtx.restore();
+  }
+
+  const out = document.createElement('canvas');
+  out.width = 512;
+  out.height = 512;
+  const oCtx = out.getContext('2d');
+  oCtx.filter = `saturate(${cfg.saturation}%) contrast(${cfg.contrast}%) brightness(${cfg.brightness}%)`;
+  oCtx.drawImage(stage1, 0, 0);
+  return out;
+}
+
+function canvasToThreeTexture(canvas, repeatX = 1, repeatY = 1) {
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeatX, repeatY);
+  tex.encoding = THREE.sRGBEncoding;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function restoreMaterialDefault(mat) {
+  if (!mat) return;
+  if (mat.map && mat.map !== mat.userData.origMap && mat.userData.isStudioMap) {
+    mat.map.dispose();
+  }
+  mat.map = mat.userData.origMap || null;
+  if (mat.userData.origBumpMap !== undefined) mat.bumpMap = mat.userData.origBumpMap;
+  if (mat.userData.origRoughnessMap !== undefined) mat.roughnessMap = mat.userData.origRoughnessMap;
+  if (mat.userData.origColorHex !== undefined) mat.color.setHex(mat.userData.origColorHex);
+  if (mat.userData.origRoughness !== undefined) mat.roughness = mat.userData.origRoughness;
+  if (mat.userData.origMetalness !== undefined) mat.metalness = mat.userData.origMetalness;
+  mat.userData.isStudioMap = false;
+  mat.needsUpdate = true;
+}
+
+/**
+ * Computes effective graded RGB color from a canvas center pixel so MeshBasicMaterial LEDs/bulbs & PointLights match 100%
+ */
+function sampleCanvasHex(canvas) {
+  try {
+    const d = canvas.getContext('2d').getImageData(256, 256, 1, 1).data;
+    return `#${((1 << 24) + (d[0] << 16) + (d[1] << 8) + d[2]).toString(16).slice(1)}`;
+  } catch (e) {
+    return '#ffffff';
+  }
+}
+
+/**
+ * Draws an unblurred architectural closeup preview inside #ms-live-preview-canvas for EVERY part tab!
+ */
+function drawStudioPartPreview(part, primaryCanvas, secondaryCanvas = null) {
+  const preview = document.getElementById('ms-live-preview-canvas');
+  if (!preview) return;
+  const ctx = preview.getContext('2d');
+  const W = preview.width;
+  const H = preview.height;
+
+  ctx.clearRect(0, 0, W, H);
+  const cfg = studioState[part] || getDefaultPartSettings(part);
+
+  const titleMap = {
+    steel: '⚙️ Steel Frame, Upright & Perforated Panel',
+    wood: '🪵 Teak Wood Shelf Plank & Wall Shelf',
+    walls: '🧱 Library Wall Paint & Architectural Trim',
+    floor: '🪟 Floor Vitrified Tile Design & Grout',
+    ceiling_slab: '🏛️ Ceiling Acoustic Base Slab',
+    ceiling_beams: '🪵 Ceiling Coffered Beams Grid',
+    ceiling_led: '💡 Ceiling Recessed LED Cove Strips',
+    ceiling_bezels: '🔘 Ceiling Downlight Trim Bezels',
+    ceiling_bulbs: '✨ Ceiling Downlight Bulbs & Room Illumination'
+  };
+  const titleEl = document.getElementById('ms-preview-part-title');
+  const metEl = document.getElementById('ms-preview-metrics');
+  if (titleEl) titleEl.textContent = titleMap[part] || 'Preview';
+  if (metEl) metEl.textContent = `Sat ${cfg.saturation}% • Con ${cfg.contrast}% • Bri ${cfg.brightness}% • Tint ${cfg.gradeStrength}%`;
+
+  const makePat = (c, scale = 0.55) => {
+    if (!c) return '#64748b';
+    const pat = ctx.createPattern(c, 'repeat');
+    if (pat && pat.setTransform) {
+      const m = new DOMMatrix();
+      m.scaleSelf(scale, scale);
+      pat.setTransform(m);
+    }
+    return pat || '#64748b';
+  };
+
+  const bg = ctx.createLinearGradient(0, 0, W, H);
+  bg.addColorStop(0, '#172033');
+  bg.addColorStop(1, '#0e1525');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  if (part === 'steel') {
+    const steelPat = makePat(primaryCanvas, 0.45);
+    ctx.fillStyle = steelPat;
+    ctx.fillRect(70, 22, 430, 226);
+    const sheen = ctx.createLinearGradient(70, 22, 500, 248);
+    sheen.addColorStop(0, 'rgba(255,255,255,0.22)');
+    sheen.addColorStop(0.5, 'rgba(255,255,255,0.02)');
+    sheen.addColorStop(1, 'rgba(0,0,0,0.34)');
+    ctx.fillStyle = sheen;
+    ctx.fillRect(70, 22, 430, 226);
+    ctx.fillStyle = steelPat;
+    ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+    ctx.lineWidth = 2;
+    [52, 128, 204].forEach(y => { ctx.fillRect(88, y, 394, 16); ctx.strokeRect(88, y, 394, 16); });
+    [130, 280, 430].forEach(ux => {
+      ctx.fillStyle = secondaryCanvas ? makePat(secondaryCanvas, 0.4) : '#141820';
+      ctx.fillRect(ux, 22, 22, 226);
+      for (let sy = 36; sy < 236; sy += 20) { ctx.fillStyle = '#07090e'; ctx.fillRect(ux + 7, sy, 8, 10); }
+    });
+    ctx.save(); ctx.beginPath(); ctx.roundRect(545, 34, 178, 202, 14); ctx.clip();
+    ctx.fillStyle = steelPat; ctx.fillRect(545, 34, 178, 202); ctx.restore();
+    ctx.strokeStyle = 'rgba(255,255,255,0.28)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.roundRect(545, 34, 178, 202, 14); ctx.stroke();
+  } else if (part === 'wood') {
+    const woodPat = makePat(primaryCanvas, 0.5);
+    ctx.fillStyle = woodPat;
+    ctx.fillRect(72, 24, 428, 30); ctx.fillRect(72, 24, 28, 224); ctx.fillRect(472, 24, 28, 224);
+    ctx.fillRect(98, 118, 376, 22); ctx.fillRect(98, 204, 376, 22);
+    ctx.fillStyle = 'rgba(255,255,255,0.18)';
+    ctx.fillRect(98, 118, 376, 3); ctx.fillRect(98, 204, 376, 3);
+    ['#1e3a8a', '#991b1b', '#065f46', '#92400e', '#4c1d95', '#0f766e'].forEach((bc, idx) => {
+      ctx.fillStyle = bc; ctx.fillRect(126 + idx * 24, 58, 20, 60);
+    });
+    ctx.save(); ctx.beginPath(); ctx.roundRect(545, 34, 178, 202, 14); ctx.clip();
+    ctx.fillStyle = woodPat; ctx.fillRect(545, 34, 178, 202); ctx.restore();
+    ctx.strokeStyle = 'rgba(255,255,255,0.28)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.roundRect(545, 34, 178, 202, 14); ctx.stroke();
+  } else if (part === 'walls') {
+    const wallPat = makePat(primaryCanvas, 0.55);
+    ctx.fillStyle = wallPat; ctx.fillRect(44, 22, 456, 202);
+    ctx.save(); ctx.fillStyle = wallPat; ctx.fillRect(500, 22, 216, 202);
+    ctx.fillStyle = 'rgba(0,0,0,0.16)'; ctx.fillRect(500, 22, 216, 202); ctx.restore();
+    const wash = ctx.createRadialGradient(272, 22, 12, 272, 145, 220);
+    wash.addColorStop(0, 'rgba(255, 250, 232, 0.34)'); wash.addColorStop(1, 'transparent');
+    ctx.fillStyle = wash; ctx.fillRect(44, 22, 456, 202);
+    ctx.fillStyle = '#0a0e17'; ctx.fillRect(44, 224, 672, 26);
+  } else if (part === 'floor') {
+    // Crisp closeup tiled perspective view directly using live Floor Canvas!
+    const tilePat = makePat(primaryCanvas, 0.45);
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(44, 22, 672, 226, 14);
+    ctx.clip();
+    ctx.fillStyle = tilePat;
+    ctx.fillRect(44, 22, 672, 226);
+    const floorSheen = ctx.createRadialGradient(260, 120, 20, 380, 135, 340);
+    floorSheen.addColorStop(0, 'rgba(255, 250, 235, 0.20)');
+    floorSheen.addColorStop(1, 'rgba(0, 0, 0, 0.25)');
+    ctx.fillStyle = floorSheen;
+    ctx.fillRect(44, 22, 672, 226);
+    ctx.restore();
+    ctx.strokeStyle = 'rgba(255,255,255,0.22)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.roundRect(44, 22, 672, 226, 14); ctx.stroke();
+  } else {
+    // Ceiling Coffer Preview (highlights whichever of the 5 ceiling parts is active!)
+    const slabMat = state.materialTargets.ceilingSlab;
+    const beamMat = state.materialTargets.ceilingBeams;
+    const ledMat = state.materialTargets.ceilingLed;
+    const bezelMat = state.materialTargets.ceilingBezels;
+    const bulbMat = state.materialTargets.ceilingBulbs;
+
+    const slabPat = part === 'ceiling_slab'
+      ? makePat(primaryCanvas, 0.5)
+      : `#${new THREE.Color((slabMat && slabMat.color) || 0x181c26).getHexString()}`;
+    const beamPat = part === 'ceiling_beams'
+      ? makePat(primaryCanvas, 0.5)
+      : `#${new THREE.Color((beamMat && beamMat.color) || 0x2b1e16).getHexString()}`;
+    const ledColor = part === 'ceiling_led' ? sampleCanvasHex(primaryCanvas) : `#${new THREE.Color((ledMat && ledMat.color) || 0xfffaed).getHexString()}`;
+    const bezelPat = part === 'ceiling_bezels'
+      ? makePat(primaryCanvas, 0.4)
+      : `#${new THREE.Color((bezelMat && bezelMat.color) || 0x334155).getHexString()}`;
+    const bulbColor = part === 'ceiling_bulbs' ? sampleCanvasHex(primaryCanvas) : `#${new THREE.Color((bulbMat && bulbMat.color) || 0xfff6dd).getHexString()}`;
+
+    // Slab background
+    ctx.fillStyle = slabPat;
+    ctx.fillRect(44, 20, 672, 230);
+
+    // Cove LED strips
+    ctx.save();
+    ctx.shadowColor = ledColor;
+    ctx.shadowBlur = part === 'ceiling_led' ? 22 : 10;
+    ctx.strokeStyle = ledColor;
+    ctx.lineWidth = part === 'ceiling_led' ? 9 : 6;
+    ctx.strokeRect(112, 54, 536, 162);
+    ctx.restore();
+
+    // Raised timber coffer beams around perimeter
+    ctx.fillStyle = beamPat;
+    ctx.fillRect(44, 20, 672, 24);
+    ctx.fillRect(44, 226, 672, 24);
+    ctx.fillRect(44, 20, 28, 230);
+    ctx.fillRect(688, 20, 28, 230);
+    ctx.strokeStyle = part === 'ceiling_beams' ? '#fbbf24' : 'rgba(255,255,255,0.16)';
+    ctx.lineWidth = part === 'ceiling_beams' ? 2 : 1;
+    ctx.strokeRect(72, 44, 616, 182);
+
+    // 3 Downlight fixtures (Bezel ring + Glowing Lens Bulb)
+    [230, 380, 530].forEach(lx => {
+      const glow = ctx.createRadialGradient(lx, 135, 8, lx, 135, part === 'ceiling_bulbs' ? 68 : 44);
+      glow.addColorStop(0, bulbColor);
+      glow.addColorStop(0.5, `${bulbColor}88`);
+      glow.addColorStop(1, 'transparent');
+      ctx.fillStyle = glow;
+      ctx.beginPath(); ctx.arc(lx, 135, 68, 0, Math.PI * 2); ctx.fill();
+
+      // Bezel trim ring
+      ctx.fillStyle = bezelPat;
+      ctx.beginPath(); ctx.arc(lx, 135, part === 'ceiling_bezels' ? 40 : 32, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Inner lens bulb
+      ctx.fillStyle = bulbColor;
+      ctx.beginPath(); ctx.arc(lx, 135, 21, 0, Math.PI * 2); ctx.fill();
+    });
+  }
+}
+
+function getBaseCanvasForPart(part, customImg = null) {
+  const cfg = studioState[part] || getDefaultPartSettings(part);
+  const presetObj = (MATERIAL_PRESETS[part] || []).find(p => p.id === cfg.preset) || MATERIAL_PRESETS[part][0];
+
+  if (part === 'floor') {
+    const design = buildFloorStudioDesign(cfg.preset, customImg);
+    const outCanvas = buildGradedCanvas(design.canvas, 'tile', presetObj.hex, cfg);
+    return { canvas: outCanvas, bumpMap: design.bumpMap, roughness: design.roughness, metalness: design.metalness };
+  }
+  if (part === 'wood') {
+    const woodMat = state.materialTargets.wood && state.materialTargets.wood[0];
+    const origImg = (woodMat && woodMat.userData.origMap && woodMat.userData.origMap.image) ? woodMat.userData.origMap.image : null;
+    const baseImg = customImg || (cfg.preset === 'default' ? origImg : null);
+    return { canvas: buildGradedCanvas(baseImg, presetObj.pattern || 'grain', presetObj.hex || '#b67942', cfg) };
+  }
+  const matRefMap = {
+    steel: state.materialTargets.steel && state.materialTargets.steel[0],
+    walls: state.materialTargets.walls && state.materialTargets.walls[0],
+    ceiling_slab: state.materialTargets.ceilingSlab,
+    ceiling_beams: state.materialTargets.ceilingBeams,
+    ceiling_led: state.materialTargets.ceilingLed,
+    ceiling_bezels: state.materialTargets.ceilingBezels,
+    ceiling_bulbs: state.materialTargets.ceilingBulbs
+  };
+  const m = matRefMap[part];
+  const fallbackHex = presetObj.hex || '#889190';
+  const defaultHex = (m && m.userData.origColorHex !== undefined)
+    ? `#${new THREE.Color(m.userData.origColorHex).getHexString()}`
+    : fallbackHex;
+  const baseHex = presetObj.id === 'default' ? defaultHex : (presetObj.hex || defaultHex);
+  return { canvas: buildGradedCanvas(customImg, presetObj.pattern || 'plaster', baseHex, cfg) };
+}
+
+function applyMaterialStudioPart(part) {
+  const cfg = studioState[part];
+  if (!cfg) return;
+  const presetObj = (MATERIAL_PRESETS[part] || []).find(p => p.id === cfg.preset) || MATERIAL_PRESETS[part][0];
+
+  const applyWithImage = (customImg) => {
+    const res = getBaseCanvasForPart(part, customImg);
+    const primaryCanvas = res.canvas;
+    let secondaryCanvas = null;
+
+    if (part === 'steel') {
+      (state.materialTargets.steel || []).forEach(mat => {
+        if (!mat) return;
+        if (isPartDefault(cfg)) { restoreMaterialDefault(mat); return; }
+        const isSlot = Boolean(mat.userData.isDarkSlot);
+        let texCanvas = primaryCanvas;
+        if (isSlot) {
+          secondaryCanvas = buildGradedCanvas(customImg, 'powder', '#1a1e26', { ...cfg, gradeStrength: Math.round(cfg.gradeStrength * 0.5) });
+          texCanvas = secondaryCanvas;
+        }
+        if (mat.map && mat.map !== mat.userData.origMap && mat.userData.isStudioMap) mat.map.dispose();
+        mat.map = canvasToThreeTexture(texCanvas);
+        mat.color.setHex(0xffffff);
+        mat.roughness = presetObj.roughness ?? mat.userData.origRoughness ?? 0.42;
+        mat.metalness = presetObj.metalness ?? mat.userData.origMetalness ?? 0.35;
+        mat.userData.isStudioMap = true;
+        mat.needsUpdate = true;
+      });
+    } else if (part === 'wood') {
+      (state.materialTargets.wood || []).forEach(mat => {
+        if (!mat) return;
+        if (isPartDefault(cfg)) { restoreMaterialDefault(mat); return; }
+        if (mat.map && mat.map !== mat.userData.origMap && mat.userData.isStudioMap) mat.map.dispose();
+        mat.map = canvasToThreeTexture(primaryCanvas);
+        mat.color.setHex(0xffffff);
+        mat.roughness = presetObj.roughness ?? mat.userData.origRoughness ?? 0.25;
+        mat.metalness = presetObj.metalness ?? mat.userData.origMetalness ?? 0.1;
+        mat.userData.isStudioMap = true;
+        mat.needsUpdate = true;
+      });
+    } else if (part === 'walls') {
+      const wallList = [...(state.materialTargets.walls || [])];
+      if (state.materialTargets.doorWallMat) wallList.push(state.materialTargets.doorWallMat);
+      wallList.forEach(mat => {
+        if (!mat) return;
+        if (isPartDefault(cfg)) { restoreMaterialDefault(mat); return; }
+        if (mat.map && mat.map !== mat.userData.origMap && mat.userData.isStudioMap) mat.map.dispose();
+        mat.map = canvasToThreeTexture(primaryCanvas);
+        mat.color.setHex(0xffffff);
+        mat.roughness = presetObj.roughness ?? mat.userData.origRoughness ?? 0.86;
+        mat.metalness = presetObj.metalness ?? mat.userData.origMetalness ?? 0.02;
+        mat.userData.isStudioMap = true;
+        mat.needsUpdate = true;
+      });
+    } else if (part === 'floor') {
+      const mat = state.materialTargets.floorMat;
+      if (mat) {
+        if (isPartDefault(cfg)) {
+          restoreMaterialDefault(mat);
+        } else {
+          if (mat.map && mat.map !== mat.userData.origMap && mat.userData.isStudioMap) mat.map.dispose();
+          mat.map = canvasToThreeTexture(primaryCanvas, 6, 7);
+          mat.bumpMap = res.bumpMap || null;
+          mat.bumpScale = res.bumpMap ? 0.015 : 0;
+          mat.roughness = res.roughness ?? 0.24;
+          mat.metalness = res.metalness ?? 0.26;
+          mat.color.setHex(0xffffff);
+          mat.userData.isStudioMap = true;
+          mat.needsUpdate = true;
+        }
+      }
+    } else if (part === 'ceiling_slab') {
+      const mat = state.materialTargets.ceilingSlab;
+      if (mat) {
+        if (isPartDefault(cfg)) restoreMaterialDefault(mat);
+        else {
+          if (mat.map && mat.map !== mat.userData.origMap && mat.userData.isStudioMap) mat.map.dispose();
+          mat.map = canvasToThreeTexture(primaryCanvas, 2, 2);
+          mat.color.setHex(0xffffff);
+          mat.roughness = presetObj.roughness ?? 0.88;
+          mat.userData.isStudioMap = true;
+          mat.needsUpdate = true;
+        }
+      }
+    } else if (part === 'ceiling_beams') {
+      const mat = state.materialTargets.ceilingBeams;
+      if (mat) {
+        if (isPartDefault(cfg)) restoreMaterialDefault(mat);
+        else {
+          if (mat.map && mat.map !== mat.userData.origMap && mat.userData.isStudioMap) mat.map.dispose();
+          mat.map = canvasToThreeTexture(primaryCanvas, 3, 3);
+          mat.color.setHex(0xffffff);
+          mat.roughness = presetObj.roughness ?? 0.35;
+          mat.userData.isStudioMap = true;
+          mat.needsUpdate = true;
+        }
+      }
+    } else if (part === 'ceiling_bezels') {
+      const mat = state.materialTargets.ceilingBezels;
+      if (mat) {
+        if (isPartDefault(cfg)) restoreMaterialDefault(mat);
+        else {
+          if (mat.map && mat.map !== mat.userData.origMap && mat.userData.isStudioMap) mat.map.dispose();
+          mat.map = canvasToThreeTexture(primaryCanvas);
+          mat.color.setHex(0xffffff);
+          mat.roughness = presetObj.roughness ?? 0.3;
+          mat.metalness = presetObj.metalness ?? 0.7;
+          mat.userData.isStudioMap = true;
+          mat.needsUpdate = true;
+        }
+      }
+    } else if (part === 'ceiling_led') {
+      const mat = state.materialTargets.ceilingLed;
+      if (mat) {
+        if (isPartDefault(cfg)) restoreMaterialDefault(mat);
+        else {
+          mat.map = customImg ? canvasToThreeTexture(primaryCanvas) : null;
+          mat.color.set(customImg ? '#ffffff' : sampleCanvasHex(primaryCanvas));
+          mat.userData.isStudioMap = true;
+          mat.needsUpdate = true;
+        }
+      }
+    } else if (part === 'ceiling_bulbs') {
+      const mat = state.materialTargets.ceilingBulbs;
+      if (mat) {
+        if (isPartDefault(cfg)) {
+          restoreMaterialDefault(mat);
+          (aisleLights || []).forEach(pl => {
+            if (pl.userData.origColorHex !== undefined) pl.color.setHex(pl.userData.origColorHex);
+            if (pl.userData.origIntensity !== undefined) pl.intensity = pl.userData.origIntensity;
+          });
+        } else {
+          const sampledHex = sampleCanvasHex(primaryCanvas);
+          mat.map = customImg ? canvasToThreeTexture(primaryCanvas) : null;
+          mat.color.set(customImg ? '#ffffff' : sampledHex);
+          mat.userData.isStudioMap = true;
+          mat.needsUpdate = true;
+          const intensityScale = Math.max(0.35, Math.min(1.8, (cfg.brightness || 100) / 100));
+          (aisleLights || []).forEach(pl => {
+            pl.color.set(presetObj.id !== 'default' && cfg.gradeStrength === 0 && presetObj.lightHex ? presetObj.lightHex : sampledHex);
+            if (pl.userData.origIntensity !== undefined) pl.intensity = pl.userData.origIntensity * intensityScale;
+          });
+        }
+      }
+    }
+
+    if (activeStudioPart === part) {
+      drawStudioPartPreview(part, primaryCanvas, secondaryCanvas);
+    }
+  };
+
+  if (cfg.customDataUrl) {
+    const img = new Image();
+    img.onload = () => applyWithImage(img);
+    img.src = cfg.customDataUrl;
+  } else {
+    applyWithImage(null);
+  }
+}
+window.applyMaterialStudioPart = applyMaterialStudioPart;
+
+function applyAllMaterialStudio() {
+  ALL_STUDIO_PARTS.forEach(part => {
+    if (!isPartDefault(studioState[part])) {
+      applyMaterialStudioPart(part);
+    }
+  });
+}
+window.applyAllMaterialStudio = applyAllMaterialStudio;
+
+function refreshStudioPreviewOnly() {
+  const cfg = studioState[activeStudioPart];
+  if (!cfg) return;
+  if (cfg.customDataUrl) {
+    const img = new Image();
+    img.onload = () => drawStudioPartPreview(activeStudioPart, getBaseCanvasForPart(activeStudioPart, img).canvas, null);
+    img.src = cfg.customDataUrl;
+  } else {
+    const res = getBaseCanvasForPart(activeStudioPart, null);
+    let sec = null;
+    if (activeStudioPart === 'steel') {
+      sec = buildGradedCanvas(null, 'powder', '#1a1e26', { ...cfg, gradeStrength: Math.round(cfg.gradeStrength * 0.5) });
+    }
+    drawStudioPartPreview(activeStudioPart, res.canvas, sec);
+  }
+}
+
+function renderMaterialPresets() {
+  const grid = document.getElementById('ms-presets-grid');
+  if (!grid) return;
+  const cfg = studioState[activeStudioPart];
+  const presets = MATERIAL_PRESETS[activeStudioPart] || [];
+
+  grid.innerHTML = presets.map(p => `
+    <button type="button" class="ms-preset-chip ${cfg.preset === p.id && !cfg.customDataUrl ? 'active' : ''}" data-preset="${p.id}">
+      <span class="ms-swatch" style="background: ${p.swatch};"></span>
+      <span>${p.label}</span>
+    </button>
+  `).join('');
+
+  grid.querySelectorAll('.ms-preset-chip').forEach(btn => {
+    btn.addEventListener('click', () => {
+      sfx.playClick();
+      studioState[activeStudioPart].preset = btn.dataset.preset;
+      studioState[activeStudioPart].customDataUrl = null;
+      syncMaterialStudioControlsUI();
+      saveStudioState();
+      applyMaterialStudioPart(activeStudioPart);
+    });
+  });
+}
+
+function syncMaterialStudioControlsUI() {
+  const cfg = studioState[activeStudioPart];
+  if (!cfg) return;
+  const satEl = document.getElementById('ms-saturation');
+  const conEl = document.getElementById('ms-contrast');
+  const briEl = document.getElementById('ms-brightness');
+  const colEl = document.getElementById('ms-color-grade');
+  const strEl = document.getElementById('ms-grade-strength');
+
+  if (satEl) satEl.value = cfg.saturation;
+  if (conEl) conEl.value = cfg.contrast;
+  if (briEl) briEl.value = cfg.brightness;
+  if (colEl) colEl.value = cfg.colorGrade || DEFAULT_PART_COLORS[activeStudioPart] || '#3b82f6';
+  if (strEl) strEl.value = cfg.gradeStrength;
+
+  const setText = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  setText('ms-val-saturation', `${cfg.saturation}%`);
+  setText('ms-val-contrast', `${cfg.contrast}%`);
+  setText('ms-val-brightness', `${cfg.brightness}%`);
+  setText('ms-val-strength', `${cfg.gradeStrength}%`);
+  setText('ms-grade-hex', cfg.colorGrade || '#ffffff');
+
+  const previewBar = document.getElementById('ms-custom-preview-bar');
+  const thumb = document.getElementById('ms-custom-thumb');
+  if (previewBar && thumb) {
+    if (cfg.customDataUrl) {
+      thumb.src = cfg.customDataUrl;
+      previewBar.style.display = 'flex';
+    } else {
+      previewBar.style.display = 'none';
+    }
+  }
+  renderMaterialPresets();
+  refreshStudioPreviewOnly();
+}
+
+function openMaterialStudioModal() {
+  const modal = document.getElementById('material-studio-modal');
+  if (!modal) return;
+  modal.style.display = 'flex';
+  syncMaterialStudioControlsUI();
+  if (window.lucide && window.lucide.createIcons) lucide.createIcons();
+}
+
+(function bindMaterialStudioControls() {
+  const modal = document.getElementById('material-studio-modal');
+  const closeBtn = document.getElementById('close-material-modal-btn');
+  const doneBtn = document.getElementById('ms-done-btn');
+  if (closeBtn) closeBtn.addEventListener('click', () => { if (modal) modal.style.display = 'none'; });
+  if (doneBtn) doneBtn.addEventListener('click', () => { sfx.playSuccess(); if (modal) modal.style.display = 'none'; });
+
+  document.querySelectorAll('.ms-part-tab').forEach(tab => {
+    tab.addEventListener('click', () => {
+      sfx.playClick();
+      document.querySelectorAll('.ms-part-tab').forEach(tEl => tEl.classList.remove('active'));
+      tab.classList.add('active');
+      activeStudioPart = tab.dataset.msPart || 'steel';
+      syncMaterialStudioControlsUI();
+    });
+  });
+
+  const bindRange = (id, field, suffix, valId) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('input', (e) => {
+      const v = parseInt(e.target.value, 10);
+      studioState[activeStudioPart][field] = v;
+      if (field === 'saturation' && studioState[activeStudioPart].gradeStrength === 0 && ['steel', 'walls', 'floor', 'ceiling_slab', 'ceiling_bezels'].includes(activeStudioPart) && v !== 100) {
+        studioState[activeStudioPart].gradeStrength = 40;
+        const sEl = document.getElementById('ms-grade-strength');
+        const sVal = document.getElementById('ms-val-strength');
+        if (sEl) sEl.value = 40;
+        if (sVal) sVal.textContent = '40%';
+      }
+      const badge = document.getElementById(valId);
+      if (badge) badge.textContent = `${v}${suffix}`;
+      saveStudioState();
+      applyMaterialStudioPart(activeStudioPart);
+    });
+  };
+  bindRange('ms-saturation', 'saturation', '%', 'ms-val-saturation');
+  bindRange('ms-contrast', 'contrast', '%', 'ms-val-contrast');
+  bindRange('ms-brightness', 'brightness', '%', 'ms-val-brightness');
+  bindRange('ms-grade-strength', 'gradeStrength', '%', 'ms-val-strength');
+
+  const colorInp = document.getElementById('ms-color-grade');
+  if (colorInp) {
+    colorInp.addEventListener('input', (e) => {
+      studioState[activeStudioPart].colorGrade = e.target.value;
+      if (studioState[activeStudioPart].gradeStrength < 50) {
+        studioState[activeStudioPart].gradeStrength = 60;
+        const strEl = document.getElementById('ms-grade-strength');
+        const strVal = document.getElementById('ms-val-strength');
+        if (strEl) strEl.value = 60;
+        if (strVal) strVal.textContent = '60%';
+      }
+      const hex = document.getElementById('ms-grade-hex');
+      if (hex) hex.textContent = e.target.value;
+      saveStudioState();
+      applyMaterialStudioPart(activeStudioPart);
+    });
+  }
+
+  const uploadInp = document.getElementById('ms-texture-file');
+  if (uploadInp) {
+    uploadInp.addEventListener('change', (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        const img = new Image();
+        img.onload = () => {
+          const c = document.createElement('canvas');
+          c.width = 512;
+          c.height = 512;
+          c.getContext('2d').drawImage(img, 0, 0, 512, 512);
+          studioState[activeStudioPart].customDataUrl = c.toDataURL('image/jpeg', 0.86);
+          studioState[activeStudioPart].preset = 'custom';
+          syncMaterialStudioControlsUI();
+          saveStudioState();
+          applyMaterialStudioPart(activeStudioPart);
+          sfx.playSuccess();
+        };
+        img.src = ev.target.result;
+      };
+      reader.readAsDataURL(file);
+      uploadInp.value = '';
+    });
+  }
+
+  const clearCustomBtn = document.getElementById('ms-clear-custom-tex');
+  if (clearCustomBtn) {
+    clearCustomBtn.addEventListener('click', () => {
+      sfx.playClick();
+      studioState[activeStudioPart].customDataUrl = null;
+      studioState[activeStudioPart].preset = 'default';
+      syncMaterialStudioControlsUI();
+      saveStudioState();
+      applyMaterialStudioPart(activeStudioPart);
+    });
+  }
+
+  const resetPartBtn = document.getElementById('ms-reset-part-btn');
+  if (resetPartBtn) {
+    resetPartBtn.addEventListener('click', () => {
+      sfx.playClick();
+      studioState[activeStudioPart] = getDefaultPartSettings(activeStudioPart);
+      syncMaterialStudioControlsUI();
+      saveStudioState();
+      applyMaterialStudioPart(activeStudioPart);
+    });
+  }
+
+  const resetAllBtn = document.getElementById('ms-reset-all-btn');
+  if (resetAllBtn) {
+    resetAllBtn.addEventListener('click', () => {
+      sfx.playSuccess();
+      ALL_STUDIO_PARTS.forEach(p => { studioState[p] = getDefaultPartSettings(p); });
+      syncMaterialStudioControlsUI();
+      saveStudioState();
+      ALL_STUDIO_PARTS.forEach(p => applyMaterialStudioPart(p));
+    });
+  }
+})();
+
+// ==========================================================================
 // Start application safely regardless of when script is parsed
 function startApplication() {
   init();

@@ -5,7 +5,7 @@ import os
 import sys
 import urllib.parse
 
-PORT = int(sys.argv[1]) if len(sys.argv) > 1 else int(os.environ.get("PORT", 5051))
+PORT = int(sys.argv[1]) if len(sys.argv) > 1 else int(os.environ.get("PORT", 5055))
 DIRECTORY = os.path.dirname(os.path.abspath(__file__))
 BOOKS_FILE = os.path.join(DIRECTORY, "books.json")
 LAYOUT_FILE = os.path.join(DIRECTORY, "library_layout.json")
@@ -190,6 +190,9 @@ class LibraryHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 category_mode = payload.get("categoryMode")
                 category_front = payload.get("categoryFront")
                 category_back = payload.get("categoryBack")
+                custom_sticker_text = payload.get("customStickerText")
+                custom_sticker_front = payload.get("customStickerFront")
+                custom_sticker_back = payload.get("customStickerBack")
 
                 if os.path.exists(LAYOUT_FILE):
                     with open(LAYOUT_FILE, "r", encoding="utf-8") as f:
@@ -212,6 +215,12 @@ class LibraryHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                                 s["category_front"] = category_front
                             if category_back is not None:
                                 s["category_back"] = category_back
+                            if custom_sticker_text is not None:
+                                s["custom_sticker_text"] = custom_sticker_text
+                            if custom_sticker_front is not None:
+                                s["custom_sticker_front"] = custom_sticker_front
+                            if custom_sticker_back is not None:
+                                s["custom_sticker_back"] = custom_sticker_back
 
                     # Also update category row lists to stay in sync
                     if side and row is not None:
@@ -235,6 +244,97 @@ class LibraryHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                     self.send_header("Content-Type", "application/json; charset=utf-8")
                     self.end_headers()
                     self.wfile.write(json.dumps({"success": True, "message": "Shelf category updated"}).encode("utf-8"))
+                else:
+                    self.send_response(500)
+                    self.end_headers()
+            except Exception as e:
+                self.send_response(400)
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+            return
+
+        if parsed.path == "/api/shelves/position":
+            content_length = int(self.headers.get("Content-Length", 0))
+            body = self.rfile.read(content_length).decode("utf-8")
+            try:
+                payload = json.loads(body)
+                shelf_name = payload.get("shelfName")
+                three_pos = payload.get("threePos")
+                reset = payload.get("reset", False)
+
+                if os.path.exists(LAYOUT_FILE):
+                    with open(LAYOUT_FILE, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                    
+                    target_shelf = None
+                    for s in data.get("shelves", []):
+                        if "default_three_pos" not in s and "three_pos" in s:
+                            s["default_three_pos"] = list(s["three_pos"])
+                        if s.get("name") == shelf_name:
+                            target_shelf = s
+                            if reset and "default_three_pos" in s:
+                                s["three_pos"] = list(s["default_three_pos"])
+                            elif three_pos:
+                                s["three_pos"] = [float(three_pos[0]), float(three_pos[1]), float(three_pos[2])]
+                            break
+                    
+                    if target_shelf:
+                        with open(LAYOUT_FILE, "w", encoding="utf-8") as f:
+                            json.dump(data, f, indent=2, ensure_ascii=False)
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self.end_headers()
+                        self.wfile.write(json.dumps({"success": True, "shelf": target_shelf}).encode("utf-8"))
+                        return
+                    else:
+                        self.send_response(404)
+                        self.end_headers()
+                        self.wfile.write(json.dumps({"error": "Shelf not found"}).encode("utf-8"))
+                        return
+                else:
+                    self.send_response(500)
+                    self.end_headers()
+            except Exception as e:
+                self.send_response(400)
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+            return
+
+        if parsed.path == "/api/shelves/state":
+            content_length = int(self.headers.get("Content-Length", 0))
+            body = self.rfile.read(content_length).decode("utf-8")
+            try:
+                payload = json.loads(body)
+                updates = payload.get("shelves") or []
+                if os.path.exists(LAYOUT_FILE):
+                    with open(LAYOUT_FILE, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+
+                    by_name = {s.get("name"): s for s in data.get("shelves", [])}
+                    updated_count = 0
+                    for u in updates:
+                        sname = u.get("name")
+                        target = by_name.get(sname)
+                        if not target:
+                            continue
+                        if "default_three_pos" not in target and "three_pos" in target:
+                            target["default_three_pos"] = list(target["three_pos"])
+                        if "hidden" in u:
+                            target["hidden"] = bool(u["hidden"])
+                        if "bag_order" in u:
+                            target["bag_order"] = u["bag_order"]
+                        if "three_pos" in u and isinstance(u["three_pos"], list) and len(u["three_pos"]) == 3:
+                            target["three_pos"] = [float(u["three_pos"][0]), float(u["three_pos"][1]), float(u["three_pos"][2])]
+                        updated_count += 1
+
+                    with open(LAYOUT_FILE, "w", encoding="utf-8") as f:
+                        json.dump(data, f, indent=2, ensure_ascii=False)
+
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.end_headers()
+                    self.wfile.write(json.dumps({"success": True, "updated": updated_count}).encode("utf-8"))
+                    return
                 else:
                     self.send_response(500)
                     self.end_headers()
@@ -357,46 +457,6 @@ class LibraryHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(json.dumps({"success": True}).encode("utf-8"))
-            return
-
-        self.send_response(404)
-        self.end_headers()
-
-    def do_PUT(self):
-        parsed = urllib.parse.urlparse(self.path)
-        if parsed.path.startswith("/api/books/"):
-            book_id = parsed.path.split("/")[-1]
-            content_length = int(self.headers.get("Content-Length", 0))
-            body = self.rfile.read(content_length).decode("utf-8")
-            try:
-                updated_data = json.loads(body)
-                books = []
-                if os.path.exists(BOOKS_FILE):
-                    with open(BOOKS_FILE, "r", encoding="utf-8") as f:
-                        books = json.load(f)
-                
-                updated_book = None
-                for i, b in enumerate(books):
-                    if b.get("id") == book_id or b.get("barcode") == book_id:
-                        books[i].update(updated_data)
-                        updated_book = books[i]
-                        break
-                
-                if updated_book:
-                    with open(BOOKS_FILE, "w", encoding="utf-8") as f:
-                        json.dump(books, f, indent=2, ensure_ascii=False)
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json; charset=utf-8")
-                    self.end_headers()
-                    self.wfile.write(json.dumps(updated_book, ensure_ascii=False).encode("utf-8"))
-                else:
-                    self.send_response(404)
-                    self.end_headers()
-                    self.wfile.write(json.dumps({"error": "Book not found"}).encode("utf-8"))
-            except Exception as e:
-                self.send_response(400)
-                self.end_headers()
-                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
             return
 
         self.send_response(404)
