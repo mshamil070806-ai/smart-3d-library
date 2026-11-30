@@ -5,6 +5,8 @@ import os
 import sys
 import urllib.parse
 
+import koha_sync
+
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else int(os.environ.get("PORT", 5055))
 DIRECTORY = os.path.dirname(os.path.abspath(__file__))
 BOOKS_FILE = os.path.join(DIRECTORY, "books.json")
@@ -89,8 +91,43 @@ class LibraryHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
             else:
                 self.wfile.write(b"{}")
             return
+
+        if parsed.path == "/api/koha/config":
+            self._send_json(200, koha_sync.get_config())
+            return
+
+        if parsed.path == "/api/koha/status":
+            self._send_json(200, koha_sync.get_sync_status())
+            return
+
+        if parsed.path == "/api/koha/pending":
+            self._send_json(200, koha_sync.get_pending_books())
+            return
+
+        if parsed.path == "/api/koha/overdue":
+            self._send_json(200, koha_sync.get_overdue_books())
+            return
+
+        if parsed.path == "/api/koha/mock":
+            self._send_json(200, koha_sync.get_mock_state())
+            return
+
+        if parsed.path == "/api/koha/staged":
+            self._send_json(200, koha_sync.get_staged_summary())
+            return
         
         super().do_GET()
+
+    def _send_json(self, code, data):
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(json.dumps(data, ensure_ascii=False).encode("utf-8"))
+
+    def _read_json_body(self):
+        content_length = int(self.headers.get("Content-Length", 0))
+        body = self.rfile.read(content_length).decode("utf-8") if content_length else "{}"
+        return json.loads(body) if body.strip() else {}
 
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
@@ -344,6 +381,92 @@ class LibraryHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
             return
 
+        if parsed.path == "/api/koha/config":
+            try:
+                payload = self._read_json_body()
+                saved = koha_sync.save_config(payload)
+                self._send_json(200, {"ok": True, "config": saved})
+            except Exception as e:
+                self._send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if parsed.path == "/api/koha/test":
+            try:
+                payload = self._read_json_body()
+                self._send_json(200, koha_sync.test_koha_connection(payload))
+            except Exception as e:
+                self._send_json(400, {"ok": False, "message": str(e)})
+            return
+
+        if parsed.path == "/api/koha/sync":
+            self._send_json(200, koha_sync.sync_with_koha())
+            return
+
+        if parsed.path == "/api/koha/match-dataset":
+            try:
+                payload = self._read_json_body()
+                if payload.get("stageOnly"):
+                    res = koha_sync.stage_dataset(payload.get("dataset", ""))
+                else:
+                    res = koha_sync.match_dataset_with_koha(payload.get("dataset"))
+                self._send_json(200, res)
+            except Exception as e:
+                self._send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if parsed.path == "/api/koha/approve":
+            try:
+                payload = self._read_json_body()
+                book = koha_sync.approve_pending_book(payload.get("pendingId"), payload.get("categoryId"))
+                if book:
+                    self._send_json(200, {"ok": True, "book": book})
+                else:
+                    self._send_json(404, {"ok": False, "error": "Pending book not found"})
+            except Exception as e:
+                self._send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if parsed.path == "/api/koha/dismiss":
+            try:
+                payload = self._read_json_body()
+                koha_sync.dismiss_pending_book(payload.get("pendingId"))
+                self._send_json(200, {"ok": True})
+            except Exception as e:
+                self._send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if parsed.path == "/api/koha/mock/add":
+            try:
+                payload = self._read_json_body()
+                db = koha_sync.mock_add_book(payload.get("title", ""), payload.get("author", ""), payload.get("barcode", ""))
+                self._send_json(200, {"ok": True, "mock": db})
+            except Exception as e:
+                self._send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if parsed.path == "/api/koha/mock/checkout":
+            try:
+                payload = self._read_json_body()
+                db = koha_sync.mock_checkout_book(
+                    payload.get("barcode", ""),
+                    payload.get("patronId"),
+                    payload.get("patronName"),
+                    payload.get("cardNumber"),
+                )
+                self._send_json(200, {"ok": True, "mock": db})
+            except Exception as e:
+                self._send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if parsed.path == "/api/koha/mock/checkin":
+            try:
+                payload = self._read_json_body()
+                db = koha_sync.mock_checkin_book(payload.get("barcode", ""))
+                self._send_json(200, {"ok": True, "mock": db})
+            except Exception as e:
+                self._send_json(400, {"ok": False, "error": str(e)})
+            return
+
         self.send_response(404)
         self.end_headers()
 
@@ -463,6 +586,7 @@ class LibraryHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
 
 if __name__ == "__main__":
+    koha_sync.start_background_poller()
     http.server.ThreadingHTTPServer.allow_reuse_address = True
     with http.server.ThreadingHTTPServer(("", PORT), LibraryHTTPRequestHandler) as httpd:
         print(f"==================================================")

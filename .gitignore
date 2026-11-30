@@ -18,3 +18,6 @@ Desktop.ini
 
 # Temporary test screenshots
 screenshot_*.png
+
+# Local Koha credentials & runtime state
+koha_config.json

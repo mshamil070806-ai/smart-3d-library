@@ -30,6 +30,8 @@ const state = {
   originalBookTransform: null,
   floorStackPadMesh: null,
   wallMountedShelfGroup: null,
+  wallMountedShelfGroups: [],
+  _wallShelfLayout: null,
   materialTargets: {
     steel: [],
     wood: [],
@@ -54,8 +56,191 @@ const state = {
     wallLength: parseFloat(localStorage.getItem('smart_library_wall_length')) || 0.00,
     wallHeight: parseFloat(localStorage.getItem('smart_library_wall_height')) || 2.68,
     ceilingY: parseFloat(localStorage.getItem('smart_library_wall_height')) || 2.68
+  },
+  libraryScaleConfig: {
+    shelfScale: parseFloat(localStorage.getItem('smart_library_shelf_scale')) || 1.0,
+    shelfHeightScale: parseFloat(localStorage.getItem('smart_library_shelf_height_scale')) || 1.0,
+    autoFitShelves: localStorage.getItem('smart_library_auto_fit_shelves') !== 'false',
+    slotsPerBayAuto: localStorage.getItem('smart_library_slots_auto') !== 'false',
+    slotsPerBay: parseInt(localStorage.getItem('smart_library_slots_per_bay'), 10) || 26,
+    defaultBookThickness: parseFloat(localStorage.getItem('smart_library_book_thickness')) || 0.018,
+    defaultBookHeight: parseFloat(localStorage.getItem('smart_library_book_height')) || 0.250,
+    defaultBookDepth: parseFloat(localStorage.getItem('smart_library_book_depth')) || 0.180
   }
 };
+
+function getLibraryShelfScale() {
+  const s = state.libraryScaleConfig && state.libraryScaleConfig.shelfScale;
+  return Math.max(1.0, Math.min(2.0, parseFloat(s) || 1.0));
+}
+
+function getLibraryShelfHeightScale() {
+  const s = state.libraryScaleConfig && state.libraryScaleConfig.shelfHeightScale;
+  return Math.max(0.8, Math.min(1.8, parseFloat(s) || 1.0));
+}
+
+function getEffectiveSlotsPerBay(isHalf = false) {
+  const cfg = state.libraryScaleConfig || {};
+  const sx = getLibraryShelfScale();
+  const base = cfg.slotsPerBayAuto !== false ? Math.floor(26 * sx) : (parseInt(cfg.slotsPerBay, 10) || 26);
+  const clamped = Math.max(8, Math.min(48, base));
+  return isHalf ? Math.max(8, Math.min(48, cfg.slotsPerBayAuto !== false ? Math.floor(28 * sx) : clamped)) : clamped;
+}
+
+function getEffectiveBookThickness(book) {
+  if (book && book.thickness && book.thickness !== 'auto') {
+    const val = parseFloat(book.thickness);
+    if (!isNaN(val) && val >= 0.012 && val <= 0.070) return val;
+  }
+  const def = state.libraryScaleConfig && state.libraryScaleConfig.defaultBookThickness;
+  return Math.max(0.012, Math.min(0.056, parseFloat(def) || 0.018));
+}
+
+function getEffectiveBookHeight() {
+  const h = state.libraryScaleConfig && state.libraryScaleConfig.defaultBookHeight;
+  return Math.max(0.14, Math.min(0.32, parseFloat(h) || 0.250));
+}
+
+function getEffectiveBookDepth() {
+  const d = state.libraryScaleConfig && state.libraryScaleConfig.defaultBookDepth;
+  return Math.max(0.11, Math.min(0.24, parseFloat(d) || 0.180));
+}
+
+function getAvailableFacesForCategory(catId) {
+  const result = { front: false, back: false };
+  if (!catId || !state.shelves) return result;
+  state.shelves.forEach(s => {
+    if (s.hidden) return;
+    if (getShelfFaceCategory(s, 'front') === catId) result.front = true;
+    if (getShelfFaceCategory(s, 'back') === catId) result.back = true;
+  });
+  return result;
+}
+
+function syncAddBookFaceOptions() {
+  const catEl = document.getElementById('book-category');
+  const faceEl = document.getElementById('book-face');
+  const newCatInput = document.getElementById('book-new-category-name');
+  if (!catEl) return;
+
+  if (newCatInput) {
+    const isNew = catEl.value === '__new__';
+    newCatInput.style.display = isNew ? 'block' : 'none';
+    newCatInput.required = isNew;
+  }
+
+  if (!faceEl) return;
+  const avail = getAvailableFacesForCategory(catEl.value);
+  const frontOpt = faceEl.querySelector('option[value="front"]');
+  const backOpt = faceEl.querySelector('option[value="back"]');
+
+  if (frontOpt) frontOpt.disabled = !avail.front;
+  if (backOpt) backOpt.disabled = !avail.back;
+
+  if (faceEl.value === 'front' && !avail.front) {
+    faceEl.value = avail.back ? 'back' : 'auto';
+  } else if (faceEl.value === 'back' && !avail.back) {
+    faceEl.value = avail.front ? 'front' : 'auto';
+  }
+}
+
+function syncSlotDropdownOptions() {
+  const maxSlots = Math.max(15, getEffectiveSlotsPerBay(false));
+  ['book-slot', 'edit-book-slot'].forEach(id => {
+    const sel = document.getElementById(id);
+    if (!sel) return;
+    const prevVal = sel.value;
+    const hasAuto = id === 'book-slot';
+    let html = hasAuto ? '<option value="auto" data-i18n="opt_auto">Auto</option>' : '';
+    for (let i = 1; i <= maxSlots; i++) {
+      html += `<option value="${i}">Slot ${i}</option>`;
+    }
+    sel.innerHTML = html;
+    if (Array.from(sel.options).some(o => o.value === prevVal)) {
+      sel.value = prevVal;
+    }
+  });
+}
+
+function applyLibraryScaleAndCapacity(persist = true) {
+  const cfg = state.libraryScaleConfig;
+  const sx = getLibraryShelfScale();
+  const sy = getLibraryShelfHeightScale();
+  const slots = getEffectiveSlotsPerBay(false);
+  const thickCm = getEffectiveBookThickness(null) * 100;
+
+  if (cfg.slotsPerBayAuto !== false) {
+    cfg.slotsPerBay = slots;
+  }
+
+  // Ensure room width & height expand enough so scaled shelves never clip into side walls or ceiling
+  const minRequiredDist = Math.max(0.80, 6.642 * (sx - 1.0) + 0.80);
+  const minRequiredHeight = Math.max(2.68, 2.15 * sy + 0.45);
+  const curDist = state.roomArchitecture ? state.roomArchitecture.wallDistance : 0.80;
+  const curHeight = state.roomArchitecture ? state.roomArchitecture.wallHeight : 2.68;
+  if (curDist < minRequiredDist || curHeight < minRequiredHeight) {
+    updateRoomDimensions(
+      Math.max(curDist, minRequiredDist),
+      state.roomArchitecture ? state.roomArchitecture.wallLength : 0.00,
+      Math.max(curHeight, minRequiredHeight),
+      persist
+    );
+  }
+
+  syncAllShelvesFromState();
+  syncSlotDropdownOptions();
+  rebuildAll3DBooks();
+  if (typeof rebuildAllBuiltinShelfStickers === 'function') {
+    rebuildAllBuiltinShelfStickers();
+  }
+
+  const scaleSlider = document.getElementById('shelf-scale-slider');
+  const scaleVal = document.getElementById('shelf-scale-value');
+  if (scaleSlider) scaleSlider.value = sx.toFixed(2);
+  if (scaleVal) scaleVal.textContent = `${sx.toFixed(2)}x`;
+
+  const heightScaleSlider = document.getElementById('shelf-height-slider');
+  const heightScaleVal = document.getElementById('shelf-height-value');
+  if (heightScaleSlider) heightScaleSlider.value = sy.toFixed(2);
+  if (heightScaleVal) heightScaleVal.textContent = `${sy.toFixed(2)}x`;
+
+  const slotsSlider = document.getElementById('slots-per-bay-slider');
+  const slotsVal = document.getElementById('slots-per-bay-value');
+  const slotsAuto = document.getElementById('slots-per-bay-auto');
+  if (slotsAuto) slotsAuto.checked = cfg.slotsPerBayAuto !== false;
+  if (slotsSlider) {
+    slotsSlider.value = slots;
+    slotsSlider.disabled = cfg.slotsPerBayAuto !== false;
+  }
+  if (slotsVal) slotsVal.textContent = `${slots} / bay`;
+
+  const thickSlider = document.getElementById('book-thickness-slider');
+  const thickVal = document.getElementById('book-thickness-value');
+  if (thickSlider) thickSlider.value = thickCm.toFixed(1);
+  if (thickVal) thickVal.textContent = `${thickCm.toFixed(1)} cm`;
+
+  const bookHeightCm = getEffectiveBookHeight() * 100;
+  const bookHeightSlider = document.getElementById('book-height-slider');
+  const bookHeightVal = document.getElementById('book-height-value');
+  if (bookHeightSlider) bookHeightSlider.value = bookHeightCm.toFixed(1);
+  if (bookHeightVal) bookHeightVal.textContent = `${bookHeightCm.toFixed(1)} cm`;
+
+  const bookDepthCm = getEffectiveBookDepth() * 100;
+  const bookDepthSlider = document.getElementById('book-depth-slider');
+  const bookDepthVal = document.getElementById('book-depth-value');
+  if (bookDepthSlider) bookDepthSlider.value = bookDepthCm.toFixed(1);
+  if (bookDepthVal) bookDepthVal.textContent = `${bookDepthCm.toFixed(1)} cm`;
+
+  if (persist) {
+    localStorage.setItem('smart_library_shelf_scale', sx.toString());
+    localStorage.setItem('smart_library_shelf_height_scale', sy.toString());
+    localStorage.setItem('smart_library_slots_auto', (cfg.slotsPerBayAuto !== false).toString());
+    localStorage.setItem('smart_library_slots_per_bay', slots.toString());
+    localStorage.setItem('smart_library_book_thickness', cfg.defaultBookThickness.toString());
+    localStorage.setItem('smart_library_book_height', getEffectiveBookHeight().toString());
+    localStorage.setItem('smart_library_book_depth', getEffectiveBookDepth().toString());
+  }
+}
 
 // Scene, Camera, Renderer, Controls
 let scene, camera, renderer, controls;
@@ -363,7 +548,7 @@ function createRobustRenderer(container) {
             return r3;
           }
         }
-      } catch (errCtx) { }
+      } catch (errCtx) { /* ignored */ }
     }
   } catch (e) {
     console.warn('Strategy 3 (Manual context) failed:', e);
@@ -379,7 +564,7 @@ function initThree() {
   // Scene
   scene = new THREE.Scene();
   scene.background = new THREE.Color('#141722');
-  scene.fog = new THREE.FogExp2('#141722', 0.005);
+  scene.fog = new THREE.FogExp2('#181410', 0.0065);
 
   // Camera - Borderless angled entrance framing (starts slightly wider for arrival glide animation)
   camera = new THREE.PerspectiveCamera(41.5, window.innerWidth / window.innerHeight, 0.1, 80);
@@ -419,12 +604,14 @@ function initThree() {
   }
 
   renderer.setSize(window.innerWidth, window.innerHeight);
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
   renderer.outputEncoding = THREE.sRGBEncoding;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.0;
+  renderer.toneMappingExposure = 1.15;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.autoUpdate = false;
+  renderer.shadowMap.needsUpdate = true;
 
   // Controls
   if (THREE.OrbitControls) {
@@ -520,9 +707,13 @@ function initThree() {
     }
   });
 
+  let lastHoverCheckMs = 0;
   window.addEventListener('pointermove', (e) => {
     if (!isPointerLooking) {
-      // Lightweight hover check on visible white shelf stickers to show text cursor
+      // Lightweight throttled hover check on visible white shelf stickers to show text cursor
+      const nowMs = performance.now();
+      if (nowMs - lastHoverCheckMs < 65) return;
+      lastHoverCheckMs = nowMs;
       if (renderer && renderer.domElement && camera && raycaster && state.shelfLabelMeshList && state.shelfLabelMeshList.length > 0 && !document.body.classList.contains('at-entrance') && !state.isOverviewMode) {
         if (e.target === renderer.domElement) {
           const rect = renderer.domElement.getBoundingClientRect();
@@ -682,28 +873,28 @@ function createArchitecturalCeiling() {
 }
 
 function setupLighting() {
-  // Soft natural sky-ground gradient illumination
-  const hemiLight = new THREE.HemisphereLight(0xfff8ee, 0x3d4454, 1.1);
-  hemiLight.position.set(0, 5, 0);
+  // Realistic warm sky-to-wood bounce hemisphere lighting for natural shelf depth
+  const hemiLight = new THREE.HemisphereLight(0xfff4e2, 0x2b2118, 0.72);
+  hemiLight.position.set(0, 6, 0);
   scene.add(hemiLight);
 
-  // Soft warm ambient library light
-  ambientLight = new THREE.AmbientLight(0xfff5eb, 0.7);
+  // Subtle warm ambient fill (low enough to preserve crisp shelf & book shadows)
+  ambientLight = new THREE.AmbientLight(0xfff3e0, 0.30);
   scene.add(ambientLight);
 
-  // Main directional light with soft realistic PCF shadows
-  dirLight = new THREE.DirectionalLight(0xfffaea, 0.85);
-  dirLight.position.set(2, 6, 2);
+  // Main warm architectural directional light with wide soft PCF shadows
+  dirLight = new THREE.DirectionalLight(0xfff6e5, 1.18);
+  dirLight.position.set(4, 8, 3);
   dirLight.castShadow = true;
   dirLight.shadow.mapSize.width = 2048;
   dirLight.shadow.mapSize.height = 2048;
   dirLight.shadow.camera.near = 0.5;
-  dirLight.shadow.camera.far = 25;
-  dirLight.shadow.camera.left = -9;
-  dirLight.shadow.camera.right = 9;
-  dirLight.shadow.camera.top = 9;
-  dirLight.shadow.camera.bottom = -9;
-  dirLight.shadow.bias = -0.0005;
+  dirLight.shadow.camera.far = 35;
+  dirLight.shadow.camera.left = -16;
+  dirLight.shadow.camera.right = 16;
+  dirLight.shadow.camera.top = 14;
+  dirLight.shadow.camera.bottom = -14;
+  dirLight.shadow.bias = -0.0004;
   scene.add(dirLight);
 
   // Central corridor lighting fixtures along the ceiling
@@ -772,7 +963,7 @@ async function loadLayoutAndBooks() {
     try {
       const layoutRes = await fetch('/api/layout');
       if (layoutRes.ok) layoutData = await layoutRes.json();
-    } catch (e) { }
+    } catch (e) { /* ignored */ }
 
     if (!layoutData || !layoutData.categories) {
       const localRes = await fetch('library_layout.json');
@@ -900,7 +1091,7 @@ function updateDoorButtonUI() {
     btn.title = "വാതിൽ അടച്ച് പുറത്തേക്ക് ഇറങ്ങുക";
   }
   if (window.lucide && window.lucide.createIcons) {
-    try { lucide.createIcons(); } catch (e) { }
+    try { lucide.createIcons(); } catch (e) { /* ignored */ }
   }
 }
 
@@ -1786,11 +1977,11 @@ function loadLibraryModel() {
         const savedHeight = parseFloat(localStorage.getItem('smart_library_wall_height')) || 2.68;
         updateRoomDimensions(savedDist, savedLen, savedHeight, false);
 
-        // Build dedicated Wall-Mounted Shelf on Right Front Wall for uncategorized books
-        buildWallMountedUncatShelf();
+        // Build dedicated Wall-Mounted Shelves on walls for uncategorized/unassigned books
+        buildAllWallMountedShelves();
 
-        // Populate 3D books on the shelves & wall shelf
-        rebuildAll3DBooks();
+        // Populate 3D books on the shelves & wall shelf (applying any saved shelf scale & capacity)
+        applyLibraryScaleAndCapacity(false);
 
         // Update the physical white category stickers directly on every shelf model (Front & Back)
         rebuildAllBuiltinShelfStickers();
@@ -1861,16 +2052,16 @@ function showLoadingError(message) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ type: 'MODEL_LOAD_ERROR', message })
     });
-  } catch (e) { }
+  } catch (e) { /* ignored */ }
 }
 
 // ==========================================================================
 // Dynamic Room & Wall Dimensions Controller (Width, Length, Height)
 // ==========================================================================
 function updateRoomDimensions(widthDist, lengthDist, heightDist, persist = true) {
-  const distX = Math.max(0.088, Math.min(5.0, parseFloat(widthDist) ?? state.roomArchitecture.wallDistance ?? 0.80));
-  const distZ = Math.max(0.00, Math.min(5.0, parseFloat(lengthDist) ?? state.roomArchitecture.wallLength ?? 0.00));
-  const heightY = Math.max(2.40, Math.min(6.0, parseFloat(heightDist) ?? state.roomArchitecture.wallHeight ?? 2.68));
+  const distX = Math.max(0.088, Math.min(40.0, parseFloat(widthDist) ?? state.roomArchitecture.wallDistance ?? 0.80));
+  const distZ = Math.max(0.00, Math.min(20.0, parseFloat(lengthDist) ?? state.roomArchitecture.wallLength ?? 0.00));
+  const heightY = Math.max(2.40, Math.min(6.5, parseFloat(heightDist) ?? state.roomArchitecture.wallHeight ?? 2.68));
 
   state.roomArchitecture.wallDistance = distX;
   state.roomArchitecture.wallLength = distZ;
@@ -1969,7 +2160,22 @@ function resetRoomDimensions() {
   localStorage.removeItem('smart_library_wall_distance');
   localStorage.removeItem('smart_library_wall_length');
   localStorage.removeItem('smart_library_wall_height');
+  localStorage.removeItem('smart_library_shelf_scale');
+  localStorage.removeItem('smart_library_shelf_height_scale');
+  localStorage.removeItem('smart_library_slots_auto');
+  localStorage.removeItem('smart_library_slots_per_bay');
+  localStorage.removeItem('smart_library_book_thickness');
+  localStorage.removeItem('smart_library_book_height');
+  localStorage.removeItem('smart_library_book_depth');
+  state.libraryScaleConfig.shelfScale = 1.0;
+  state.libraryScaleConfig.shelfHeightScale = 1.0;
+  state.libraryScaleConfig.slotsPerBayAuto = true;
+  state.libraryScaleConfig.slotsPerBay = 26;
+  state.libraryScaleConfig.defaultBookThickness = 0.018;
+  state.libraryScaleConfig.defaultBookHeight = 0.250;
+  state.libraryScaleConfig.defaultBookDepth = 0.180;
   updateRoomDimensions(0.80, 0.00, 2.68, true);
+  applyLibraryScaleAndCapacity(true);
   sfx.playSuccess();
 }
 
@@ -2135,51 +2341,211 @@ function wrapText(ctx, text, x, y, maxWidth, lineHeight) {
   ctx.fillText(line, x, curY);
 }
 
+const SHARED_BOOK_CACHE = {
+  unitGeo: null,
+  pagesMat: null,
+  colorMats: {}
+};
+
+function getSharedBookUnitGeometry() {
+  if (!SHARED_BOOK_CACHE.unitGeo) {
+    SHARED_BOOK_CACHE.unitGeo = new THREE.BoxGeometry(1, 1, 1);
+    SHARED_BOOK_CACHE.unitGeo.userData = { isShared: true };
+  }
+  return SHARED_BOOK_CACHE.unitGeo;
+}
+
+function getSharedPagesMaterial() {
+  if (!SHARED_BOOK_CACHE.pagesMat) {
+    SHARED_BOOK_CACHE.pagesMat = new THREE.MeshLambertMaterial({
+      color: 0xf5f0e6
+    });
+    SHARED_BOOK_CACHE.pagesMat.userData = { isShared: true };
+  }
+  return SHARED_BOOK_CACHE.pagesMat;
+}
+
+function getFastBookMaterials(baseColor) {
+  const key = (baseColor || '#1e3a8a').toLowerCase();
+  if (SHARED_BOOK_CACHE.colorMats[key]) return SHARED_BOOK_CACHE.colorMats[key];
+
+  // Lightweight shared gold-striped spine texture (1 per color, NOT 1 per book!)
+  const sc = document.createElement('canvas');
+  sc.width = 64;
+  sc.height = 256;
+  const ctx = sc.getContext('2d');
+  ctx.fillStyle = key;
+  ctx.fillRect(0, 0, 64, 256);
+  const grad = ctx.createLinearGradient(0, 0, 64, 0);
+  grad.addColorStop(0, 'rgba(0,0,0,0.4)');
+  grad.addColorStop(0.25, 'rgba(255,255,255,0.14)');
+  grad.addColorStop(0.75, 'rgba(255,255,255,0.04)');
+  grad.addColorStop(1, 'rgba(0,0,0,0.5)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 64, 256);
+  ctx.fillStyle = '#d4af37';
+  ctx.fillRect(4, 12, 56, 2);
+  ctx.fillRect(4, 240, 56, 2);
+  const tex = new THREE.CanvasTexture(sc);
+  tex.encoding = THREE.sRGBEncoding;
+
+  const spineMat = new THREE.MeshLambertMaterial({ map: tex });
+  spineMat.userData = { isShared: true };
+  const coverMat = new THREE.MeshLambertMaterial({ color: key });
+  coverMat.userData = { isShared: true };
+  const pagesMat = getSharedPagesMaterial();
+
+  const mats = [coverMat, coverMat, pagesMat, pagesMat, spineMat, pagesMat];
+  SHARED_BOOK_CACHE.colorMats[key] = mats;
+  return mats;
+}
+
+function upgradeBookMeshTextures(mesh) {
+  if (!mesh || !mesh.userData || mesh.userData.hasHighResTextures || !mesh.userData.book) return;
+  if (mesh.userData.hasSpineLabel && Array.isArray(mesh.material) && mesh.material[4] && !mesh.material[4].userData?.isShared) {
+    if (mesh.material[4].map) mesh.material[4].map.dispose();
+    mesh.material[4].dispose();
+  }
+  const { spineTexture, coverTexture } = createBookTextures(mesh.userData.book);
+  const pagesMat = getSharedPagesMaterial();
+  const spineMat = new THREE.MeshStandardMaterial({ map: spineTexture, roughness: 0.35, metalness: 0.1 });
+  const coverMat = new THREE.MeshStandardMaterial({ map: coverTexture, roughness: 0.35, metalness: 0.1 });
+  mesh.material = [coverMat, coverMat, pagesMat, pagesMat, spineMat, pagesMat];
+  mesh.userData.hasHighResTextures = true;
+  mesh.userData.hasSpineLabel = false;
+}
+
+function createCompactSpineTexture(book) {
+  const c = document.createElement('canvas');
+  c.width = 96;
+  c.height = 384;
+  const ctx = c.getContext('2d');
+  const baseColor = (book && book.color) || '#1e3a8a';
+
+  ctx.fillStyle = baseColor;
+  ctx.fillRect(0, 0, 96, 384);
+
+  const grad = ctx.createLinearGradient(0, 0, 96, 0);
+  grad.addColorStop(0, 'rgba(0,0,0,0.42)');
+  grad.addColorStop(0.25, 'rgba(255,255,255,0.16)');
+  grad.addColorStop(0.75, 'rgba(255,255,255,0.04)');
+  grad.addColorStop(1, 'rgba(0,0,0,0.52)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 96, 384);
+
+  ctx.fillStyle = '#d4af37';
+  ctx.fillRect(6, 14, 84, 3);
+  ctx.fillRect(6, 366, 84, 3);
+
+  const title = (book && book.title) ? String(book.title) : 'Untitled';
+  const displayTitle = title.length > 22 ? title.substring(0, 20) + '..' : title;
+  ctx.save();
+  ctx.translate(48, 192);
+  ctx.rotate(Math.PI / 2);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 20px "Noto Sans Malayalam", "Manrope", sans-serif';
+  ctx.fillText(displayTitle, 0, 0);
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.encoding = THREE.sRGBEncoding;
+  return tex;
+}
+
+function upgradeBookSpineLabel(mesh) {
+  if (!mesh || !mesh.userData || mesh.userData.hasHighResTextures || mesh.userData.hasSpineLabel || !mesh.userData.book) return;
+  const baseMats = getFastBookMaterials(mesh.userData.book.color);
+  const spineTex = createCompactSpineTexture(mesh.userData.book);
+  const spineMat = new THREE.MeshLambertMaterial({ map: spineTex });
+  spineMat.userData = { isSpineLabel: true };
+  mesh.material = [baseMats[0], baseMats[1], baseMats[2], baseMats[3], spineMat, baseMats[5]];
+  mesh.userData.hasSpineLabel = true;
+}
+
+function downgradeBookSpineLabel(mesh) {
+  if (!mesh || !mesh.userData || !mesh.userData.hasSpineLabel || mesh.userData.hasHighResTextures || !mesh.userData.book) return;
+  if (Array.isArray(mesh.material) && mesh.material[4] && mesh.material[4].userData && mesh.material[4].userData.isSpineLabel) {
+    if (mesh.material[4].map) mesh.material[4].map.dispose();
+    mesh.material[4].dispose();
+  }
+  mesh.material = getFastBookMaterials(mesh.userData.book.color);
+  mesh.userData.hasSpineLabel = false;
+}
+
+let _lastSpineLodTime = 0;
+function updateNearbyBookSpineLabels() {
+  if (!camera || !booksGroup || !booksGroup.children || booksGroup.children.length === 0) return;
+  if (document.body.classList.contains('at-entrance') || state.isOverviewMode) return;
+  const now = performance.now();
+  if (now - _lastSpineLodTime < 220) return;
+  _lastSpineLodTime = now;
+
+  const cx = camera.position.x;
+  const cy = camera.position.y;
+  const cz = camera.position.z;
+  const UPGRADE_DIST_SQ = 5.5 * 5.5;
+  const DOWNGRADE_DIST_SQ = 10.0 * 10.0;
+  const MAX_UPGRADES_PER_TICK = 24;
+
+  const candidates = [];
+  const children = booksGroup.children;
+  for (let i = 0; i < children.length; i++) {
+    const m = children[i];
+    if (!m.visible || !m.userData || !m.userData.isBook || m.userData.hasHighResTextures) continue;
+    const dx = m.position.x - cx;
+    const dy = m.position.y - cy;
+    const dz = m.position.z - cz;
+    const d2 = dx * dx + dy * dy + dz * dz;
+
+    if (m.userData.hasSpineLabel) {
+      if (d2 > DOWNGRADE_DIST_SQ && state.focusedBook !== m) {
+        downgradeBookSpineLabel(m);
+      }
+    } else if (d2 <= UPGRADE_DIST_SQ) {
+      candidates.push({ mesh: m, d2 });
+    }
+  }
+
+  if (candidates.length > 0) {
+    candidates.sort((a, b) => a.d2 - b.d2);
+    const limit = Math.min(MAX_UPGRADES_PER_TICK, candidates.length);
+    for (let i = 0; i < limit; i++) {
+      upgradeBookSpineLabel(candidates[i].mesh);
+    }
+  }
+}
+
 /**
- * Creates single 3D Book Mesh with box geometry and materials
+ * Creates single 3D Book Mesh with shared geometry & fast materials for high book counts
  */
 function createBook3DMesh(book, slot) {
-  // Dimensions: 3.8cm wide spine, 24cm tall, 18cm deep
-  const bookWidth = 0.038;
-  const bookHeight = 0.24;
-  const bookDepth = 0.18;
+  // Adjustable book dimensions: thin spine (default 1.8cm), taller height (default 25.0cm), depth (default 18.0cm)
+  const bookWidth = getEffectiveBookThickness(book);
+  const bookHeight = getEffectiveBookHeight();
+  const bookDepth = getEffectiveBookDepth();
 
-  const geometry = new THREE.BoxGeometry(bookWidth, bookHeight, bookDepth);
+  const bulkMode = (state.books && state.books.length > 150);
+  const geometry = getSharedBookUnitGeometry();
+  const pagesMat = getSharedPagesMaterial();
+  let materials;
+  let hasHighResTextures = false;
 
-  const { spineTexture, coverTexture } = createBookTextures(book);
-
-  // Paper edge material
-  const pagesMat = new THREE.MeshStandardMaterial({
-    color: 0xf5f0e6,
-    roughness: 0.9,
-    metalness: 0.05
-  });
-
-  const spineMat = new THREE.MeshStandardMaterial({
-    map: spineTexture,
-    roughness: 0.35,
-    metalness: 0.1
-  });
-
-  const coverMat = new THREE.MeshStandardMaterial({
-    map: coverTexture,
-    roughness: 0.35,
-    metalness: 0.1
-  });
-
-  // Materials for BoxGeometry: [Right(+X), Left(-X), Top(+Y), Bottom(-Y), Front(+Z: Spine facing aisle), Back(-Z: Pages inside)]
-  const materials = [
-    coverMat, // +X: Right side cover
-    coverMat, // -X: Left side cover (Front Cover with title & author)
-    pagesMat, // +Y: Top paper pages
-    pagesMat, // -Y: Bottom paper pages
-    spineMat, // +Z: SPINE (Points directly into aisle towards the viewer!)
-    pagesMat  // -Z: Inner page edges (inside back of shelf)
-  ];
+  if (bulkMode) {
+    materials = getFastBookMaterials(book.color);
+  } else {
+    const { spineTexture, coverTexture } = createBookTextures(book);
+    const spineMat = new THREE.MeshStandardMaterial({ map: spineTexture, roughness: 0.35, metalness: 0.1 });
+    const coverMat = new THREE.MeshStandardMaterial({ map: coverTexture, roughness: 0.35, metalness: 0.1 });
+    materials = [coverMat, coverMat, pagesMat, pagesMat, spineMat, pagesMat];
+    hasHighResTextures = true;
+  }
 
   const mesh = new THREE.Mesh(geometry, materials);
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
+  mesh.scale.set(bookWidth, bookHeight, bookDepth);
+  mesh.castShadow = !bulkMode;
+  mesh.receiveShadow = !bulkMode;
 
   // Set position & rotation from slot (preserving Euler order e.g. 'YXZ' for floor stacks)
   mesh.position.set(slot.position.x, slot.position.y, slot.position.z);
@@ -2187,6 +2553,10 @@ function createBook3DMesh(book, slot) {
     mesh.rotation.order = slot.rotation.order;
   }
   mesh.rotation.set(slot.rotation.x, slot.rotation.y, slot.rotation.z);
+  if (bulkMode) {
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
+  }
 
   // Store metadata
   mesh.userData = {
@@ -2194,6 +2564,7 @@ function createBook3DMesh(book, slot) {
     book: book,
     slot: slot,
     shelfName: slot.shelfName,
+    hasHighResTextures: hasHighResTextures,
     originalPosition: mesh.position.clone(),
     originalRotation: mesh.rotation.clone()
   };
@@ -2267,22 +2638,30 @@ function computeShelfSlotCoordinates(targetShelf, rackNum, bayNum, slotInBay, fa
     5: 1.724  // Top rack
   };
 
-  const levelY = rackLevels[rackNum] || 0.965;
-  const shelfBaseX = targetShelf.three_pos[0];
+  const sx = targetShelf._autoScaleX || getLibraryShelfScale();
+  const sy = getLibraryShelfHeightScale();
+  const levelY = ((rackLevels[rackNum] || 0.965) * sy) - 0.0175;
+  const shelfBaseX = targetShelf._autoPosX !== undefined ? targetShelf._autoPosX : (targetShelf.three_pos[0] * sx);
   const shelfBaseY = targetShelf.three_pos[1];
   const shelfBaseZ = targetShelf.three_pos[2];
 
-  const bookWidth = 0.044;
+  const effectiveSlots = targetShelf._autoSlotsPerBay || getEffectiveSlotsPerBay(targetShelf.is_half);
   const safeBay = targetShelf.is_half ? 1 : (bayNum === 2 ? 2 : 1);
-  const safeSlot = Math.max(1, Math.min(targetShelf.is_half ? 15 : 14, parseInt(slotInBay, 10) || 1));
+  const safeSlot = Math.max(1, Math.min(Math.max(15, effectiveSlots), parseInt(slotInBay, 10) || 1));
 
   let offsetX = 0;
   if (targetShelf.is_half) {
-    offsetX = -0.34 + (safeSlot - 1) * bookWidth;
-  } else if (safeBay === 1) {
-    offsetX = -0.74 + (safeSlot - 1) * bookWidth;
+    const halfSpan = (14 * 0.044) * sx;
+    const step = effectiveSlots > 1 ? halfSpan / (effectiveSlots - 1) : 0.044;
+    offsetX = (-0.34 * sx) + (safeSlot - 1) * step;
   } else {
-    offsetX = 0.12 + (safeSlot - 1) * bookWidth;
+    const baySpan = (13 * 0.044) * sx;
+    const step = effectiveSlots > 1 ? baySpan / (effectiveSlots - 1) : 0.044;
+    if (safeBay === 1) {
+      offsetX = (-0.74 * sx) + (safeSlot - 1) * step;
+    } else {
+      offsetX = (0.12 * sx) + (safeSlot - 1) * step;
+    }
   }
 
   const isBack = face === 'back';
@@ -2301,6 +2680,7 @@ function findBookMesh(predicate) {
   return booksGroup.children.find(predicate) || null;
 }
 
+// eslint-disable-next-line no-unused-vars
 function computeFloorStackCoordinates(stackIndex) {
   const maxPerPile = 8;
   const pileIndex = Math.floor(stackIndex / maxPerPile);
@@ -2333,18 +2713,86 @@ function disposeBooksGroupChildren() {
   while (booksGroup.children.length > 0) {
     const obj = booksGroup.children[0];
     booksGroup.remove(obj);
-    if (obj.geometry) obj.geometry.dispose();
+    if (obj.geometry && (!obj.geometry.userData || !obj.geometry.userData.isShared)) {
+      obj.geometry.dispose();
+    }
     if (Array.isArray(obj.material)) {
       obj.material.forEach(m => {
-        if (m.map) m.map.dispose();
-        m.dispose();
+        if (m && (!m.userData || !m.userData.isShared)) {
+          if (m.map) m.map.dispose();
+          m.dispose();
+        }
       });
-    } else if (obj.material) {
+    } else if (obj.material && (!obj.material.userData || !obj.material.userData.isShared)) {
       if (obj.material.map) obj.material.map.dispose();
       obj.material.dispose();
     }
   }
   state.floorStackPadMesh = null;
+}
+
+function computeAutoFitShelfSizes(booksByCategory, catFacesMap) {
+  const globalScaleX = getLibraryShelfScale();
+  const autoFit = !state.libraryScaleConfig || state.libraryScaleConfig.autoFitShelves !== false;
+  const shelves = (state.shelves || []).filter(s => !s.hidden && s.three_pos);
+
+  // Uniform scaling: find the single largest required scale across ALL shelves so every shelf stays identical in size
+  let uniformScaleX = globalScaleX;
+  let uniformFullSlots = getEffectiveSlotsPerBay(false);
+  let uniformHalfSlots = getEffectiveSlotsPerBay(true);
+
+  if (autoFit) {
+    shelves.forEach(s => {
+      const globalSlots = getEffectiveSlotsPerBay(s.is_half);
+      const fCat = getShelfFaceCategory(s, 'front');
+      const bCat = getShelfFaceCategory(s, 'back');
+      const fShare = (fCat && booksByCategory[fCat] && catFacesMap[fCat])
+        ? Math.ceil(booksByCategory[fCat].length / catFacesMap[fCat].length)
+        : 0;
+      const bShare = (bCat && booksByCategory[bCat] && catFacesMap[bCat])
+        ? Math.ceil(booksByCategory[bCat].length / catFacesMap[bCat].length)
+        : 0;
+      const maxFaceBooks = Math.max(fShare, bShare);
+      const baysPerFace = s.is_half ? 1 : 2;
+      const baseFaceCap = 5 * baysPerFace * globalSlots;
+
+      if (maxFaceBooks > baseFaceCap) {
+        const neededSlots = Math.ceil(maxFaceBooks / (5 * baysPerFace));
+        const neededScaleX = neededSlots / (s.is_half ? 28 : 26);
+        if (neededScaleX > uniformScaleX) {
+          uniformScaleX = neededScaleX;
+        }
+      }
+    });
+    uniformFullSlots = Math.max(getEffectiveSlotsPerBay(false), Math.ceil(26 * uniformScaleX));
+    uniformHalfSlots = Math.max(getEffectiveSlotsPerBay(true), Math.ceil(28 * uniformScaleX));
+  }
+
+  // Apply the exact same uniform scale and proportional X position to every visible shelf
+  // Preserving three_pos[0] * uniformScaleX keeps every shelf in its exact original column & row order
+  let maxOuterEdgeX = 6.642 * uniformScaleX;
+  shelves.forEach(s => {
+    s._autoScaleX = uniformScaleX;
+    s._autoSlotsPerBay = s.is_half ? uniformHalfSlots : uniformFullSlots;
+    s._autoPosX = s.three_pos[0] * uniformScaleX;
+    const hw = (s.is_half ? 0.493 : 0.942) * uniformScaleX;
+    const outerEdge = Math.abs(s._autoPosX) + hw;
+    if (outerEdge > maxOuterEdgeX) maxOuterEdgeX = outerEdge;
+  });
+
+  syncAllShelvesFromState();
+  if (state.roomArchitecture) {
+    const minDist = Math.max(0.80, maxOuterEdgeX - 6.642 + 1.20);
+    const minLen = Math.max(0.80, (uniformScaleX - 1.0) * 1.5);
+    if (state.roomArchitecture.wallDistance < minDist || state.roomArchitecture.wallLength < minLen) {
+      updateRoomDimensions(
+        Math.max(state.roomArchitecture.wallDistance, minDist),
+        Math.max(state.roomArchitecture.wallLength, minLen),
+        state.roomArchitecture.wallHeight,
+        false
+      );
+    }
+  }
 }
 
 function rebuildAll3DBooks() {
@@ -2358,18 +2806,19 @@ function rebuildAll3DBooks() {
 
   disposeBooksGroupChildren();
 
-  // Group books by category (preserving unknown/unassigned category IDs too!)
+  // Group books by category (skip books currently checked out in Koha!)
   const booksByCategory = {};
   (state.books || []).forEach(book => {
+    if (book.checkedOut) return;
     const cat = book.category || 'general';
     if (!booksByCategory[cat]) booksByCategory[cat] = [];
     booksByCategory[cat].push(book);
   });
 
-  // Collect all visible (non-hidden) shelf faces grouped by assigned category ID
+  // Collect all visible (non-hidden) floor shelf faces grouped by assigned category ID
   const catFacesMap = {};
   (state.shelves || []).forEach(s => {
-    if (s.hidden) return;
+    if (s.hidden || s.type === 'wall' || !s.three_pos) return;
     const fCat = getShelfFaceCategory(s, 'front');
     const bCat = getShelfFaceCategory(s, 'back');
     if (fCat) {
@@ -2382,21 +2831,34 @@ function rebuildAll3DBooks() {
     }
   });
 
+  computeAutoFitShelfSizes(booksByCategory, catFacesMap);
+  buildAllWallMountedShelves();
+
   const rackFillOrder = [3, 2, 1, 4, 5];
-  const slotsPerBay = 14;
+  const slotsPerBay = getEffectiveSlotsPerBay(false);
   const placedBookIds = new Set();
   const globalOccupied = new Set();
 
-  // Pass 0: Place ALL explicitly moved / custom-assigned books FIRST (works even across categories or from Wall Shelf!)
+  // Pass 0: Place ALL explicitly moved / custom-assigned books FIRST (only on faces that have a category assigned!)
   (state.books || []).forEach(book => {
+    if (book.checkedOut) return;
     if (!book.customRack || !book.customShelf) return;
     const customShelf = state.shelves.find(s => s.name === book.customShelf && !s.hidden);
     if (!customShelf) return;
 
-    const face = book.customFace === 'back' ? 'back' : 'front';
+    let face = book.customFace === 'back' ? 'back' : 'front';
+    const faceCat = getShelfFaceCategory(customShelf, face);
+    if (!faceCat) {
+      const oppFace = face === 'back' ? 'front' : 'back';
+      if (getShelfFaceCategory(customShelf, oppFace) === book.category) {
+        face = oppFace;
+      } else {
+        return; // Do not place on a face without an assigned category
+      }
+    }
     const rackNum = Math.max(1, Math.min(5, parseInt(book.customRack, 10) || 3));
     const bayNum = customShelf.is_half ? 1 : (parseInt(book.customBay, 10) === 2 ? 2 : 1);
-    const maxSlot = customShelf.is_half ? 15 : 14;
+    const maxSlot = customShelf._autoSlotsPerBay || getEffectiveSlotsPerBay(customShelf.is_half);
     const slotInBay = Math.max(1, Math.min(maxSlot, parseInt(book.customSlot, 10) || 1));
 
     globalOccupied.add(`${customShelf.name}_${face}_${rackNum}_${bayNum}_${slotInBay}`);
@@ -2433,7 +2895,10 @@ function rebuildAll3DBooks() {
     const booksInCat = booksByCategory[catId];
     let autoIndex = 0;
 
-    const totalCapacity = catFaces.reduce((sum, cf) => sum + 5 * (cf.shelf.is_half ? 1 : 2) * slotsPerBay, 0);
+    const totalCapacity = catFaces.reduce((sum, cf) => {
+      const sb = cf.shelf._autoSlotsPerBay || slotsPerBay;
+      return sum + 5 * (cf.shelf.is_half ? 1 : 2) * sb;
+    }, 0);
 
     booksInCat.forEach(book => {
       if (placedBookIds.has(book.id)) return;
@@ -2451,15 +2916,16 @@ function rebuildAll3DBooks() {
         targetFaceObj = catFaces[faceIdx];
         face = targetFaceObj.face;
         const targetShelf = targetFaceObj.shelf;
+        const shelfSlots = targetShelf._autoSlotsPerBay || slotsPerBay;
 
         const slotPerFaceIndex = Math.floor(autoIndex / catFaces.length);
-        const rackStep = Math.floor(slotPerFaceIndex / (slotsPerBay * (targetShelf.is_half ? 1 : 2)));
+        const rackStep = Math.floor(slotPerFaceIndex / (shelfSlots * (targetShelf.is_half ? 1 : 2)));
         if (rackStep < rackFillOrder.length) {
           rackNum = rackFillOrder[rackStep];
-          const perRack = targetShelf.is_half ? slotsPerBay : slotsPerBay * 2;
+          const perRack = targetShelf.is_half ? shelfSlots : shelfSlots * 2;
           const slotInRack = slotPerFaceIndex % perRack;
-          bayNum = targetShelf.is_half ? 1 : (slotInRack < slotsPerBay ? 1 : 2);
-          slotInBay = (slotInRack % slotsPerBay) + 1;
+          bayNum = targetShelf.is_half ? 1 : (slotInRack < shelfSlots ? 1 : 2);
+          slotInBay = (slotInRack % shelfSlots) + 1;
 
           const key = `${targetShelf.name}_${face}_${rackNum}_${bayNum}_${slotInBay}`;
           if (!globalOccupied.has(key)) {
@@ -2500,36 +2966,50 @@ function rebuildAll3DBooks() {
     });
   });
 
-  // 2. Place any uncategorized / unassigned books neatly upright on the Wall-Mounted Shelf!
-  const unassignedBooks = (state.books || []).filter(b => !placedBookIds.has(b.id));
+  // 2. Place ALL unassigned books on dynamically-built Wall-Mounted Shelves (no cap!)
+  const unassignedBooks = (state.books || []).filter(b => !b.checkedOut && !placedBookIds.has(b.id));
   if (unassignedBooks.length > 0) {
-    unassignedBooks.forEach((book, idx) => {
-      const wsCoords = computeWallShelfSlotCoordinates(idx);
-      const slot = {
-        isFloorStack: false,
-        isWallShelf: true,
-        tier: wsCoords.tierNum,
-        shelfName: 'WALL_MOUNTED_UNCAT_SHELF',
-        row: 9,
-        shelfNumber: 1,
-        face: 'front',
-        faceName: 'Wall Shelf',
-        rack: wsCoords.tierNum,
-        rackName: `Tier ${wsCoords.tierNum}`,
-        bay: 1,
-        bayName: 'Wall Shelf',
-        slotInBay: wsCoords.slotInTier,
-        side: 'right',
-        category: getCategoryDisplayName(book.category, true),
-        position: wsCoords.position,
-        rotation: wsCoords.rotation
-      };
-      const bookMesh = createBook3DMesh(book, slot);
-      booksGroup.add(bookMesh);
+    // Group unassigned books by category
+    const wallCatGroups = {};
+    unassignedBooks.forEach(book => {
+      const cat = book.category || 'uncategorized';
+      if (!wallCatGroups[cat]) wallCatGroups[cat] = [];
+      wallCatGroups[cat].push(book);
+    });
+
+    // Sort categories: largest first
+    const sortedWallCats = Object.keys(wallCatGroups).sort((a, b) => wallCatGroups[b].length - wallCatGroups[a].length);
+
+    // Place each category's unassigned books directly onto its exact Wall-Mounted Shelf section
+    sortedWallCats.forEach(catId => {
+      wallCatGroups[catId].forEach((book, localIdx) => {
+        const wsCoords = computeWallShelfSlotCoordinates(catId, localIdx);
+        const slot = {
+          isFloorStack: false,
+          isWallShelf: true,
+          tier: wsCoords.tierNum,
+          shelfName: 'WALL_MOUNTED_SHELF_' + catId,
+          row: 9,
+          shelfNumber: 1,
+          face: 'front',
+          faceName: 'Wall Shelf',
+          rack: wsCoords.tierNum,
+          rackName: `Tier ${wsCoords.tierNum}`,
+          bay: wsCoords.sectionNum || 1,
+          bayName: getCategoryDisplayName(catId, true) || 'Wall Shelf',
+          slotInBay: wsCoords.slotInTier,
+          side: 'right',
+          category: getCategoryDisplayName(book.category, true),
+          position: wsCoords.position,
+          rotation: wsCoords.rotation
+        };
+        const bookMesh = createBook3DMesh(book, slot);
+        booksGroup.add(bookMesh);
+      });
     });
   }
 
-  console.log(`Placed ${placedBookIds.size} books on library shelves, ${unassignedBooks.length} unassigned books on Right Wall-Mounted Shelf.`);
+  console.log(`Placed ${placedBookIds.size} books on library shelves, ${unassignedBooks.length} unassigned books on Wall-Mounted Shelves.`);
 }
 
 /**
@@ -2541,146 +3021,289 @@ function getRightInnerWallX() {
 }
 
 /**
- * Keeps Wall-Mounted Uncategorized Shelf attached flush to the Right Wall
+ * Keeps Wall-Mounted Shelves attached flush to the Right Wall
  */
 function syncWallMountedShelfPosition() {
-  if (!state.wallMountedShelfGroup) return false;
-  const targetX = getRightInnerWallX();
-  if (Math.abs(state.wallMountedShelfGroup.position.x - targetX) > 0.0005) {
-    state.wallMountedShelfGroup.position.x = targetX;
-    return true;
+  if (!state.wallMountedShelfGroups || state.wallMountedShelfGroups.length === 0) {
+    // Legacy single shelf fallback
+    if (state.wallMountedShelfGroup) {
+      const targetX = getRightInnerWallX();
+      if (Math.abs(state.wallMountedShelfGroup.position.x - targetX) > 0.0005) {
+        state.wallMountedShelfGroup.position.x = targetX;
+        return true;
+      }
+    }
+    return false;
   }
+  // Dynamic wall shelves are positioned on the back wall (Z axis), no X sync needed
   return false;
 }
 
 /**
- * Builds an architectural 3-tier Wall-Mounted Floating Bracket Shelf on the Front-Right Wall
- * cleanly holding all books without an assigned category shelf!
+ * Builds multiple Wall-Mounted Floating Bracket Shelves along the Back Wall
+ * for ALL books without an assigned floor shelf category.
+ * Each category group gets its own labeled section, sized to fit all its books.
  */
-function buildWallMountedUncatShelf() {
+function buildAllWallMountedShelves() {
   if (!scene) return;
-  const existing = scene.getObjectByName('WallMountedUncatShelf');
-  if (existing) {
-    scene.remove(existing);
-  }
 
-  const group = new THREE.Group();
-  group.name = 'WallMountedUncatShelf';
-  const wallX = getRightInnerWallX();
-  // Position on Right Wall between Row 8 (ends Z=4.66) and Front Wall (Z=7.33)
-  group.position.set(wallX, 0, 6.08);
+  // Remove any existing wall-mounted shelf groups
+  const existing = scene.getObjectByName('WallMountedUncatShelf');
+  if (existing) scene.remove(existing);
+  if (state.wallMountedShelfGroups) {
+    state.wallMountedShelfGroups.forEach(g => { if (g && g.parent) g.parent.remove(g); });
+  }
+  state.wallMountedShelfGroups = [];
+
+  // Count unassigned books per category
+  const assignedCats = new Set();
+  (state.shelves || []).forEach(s => {
+    if (s.hidden || s.type === 'wall') return;
+    const fc = getShelfFaceCategory(s, 'front');
+    const bc = getShelfFaceCategory(s, 'back');
+    if (fc) assignedCats.add(fc);
+    if (bc) assignedCats.add(bc);
+  });
+
+  const wallCatCounts = {};
+  (state.books || []).forEach(book => {
+    if (book.checkedOut) return;
+    const cat = book.category || 'uncategorized';
+    if (!assignedCats.has(cat)) {
+      wallCatCounts[cat] = (wallCatCounts[cat] || 0) + 1;
+    }
+  });
+
+  const sortedCats = Object.keys(wallCatCounts).sort((a, b) => wallCatCounts[b] - wallCatCounts[a]);
+  if (sortedCats.length === 0) return;
+
+  // totalBooks computed from wallCatCounts (unused — kept for reference)
+
+  // Wall shelf parameters (6 tiers fits all ~1,777 unassigned books cleanly inside back wall)
+  const TIERS = 6;                    // 6 tiers per section
+  const BOOK_THICKNESS = getEffectiveBookThickness(null);       // Adjustable thin book spine (default 1.8cm)
+  const BOOK_GAP = 0.002;             // Gap between books
+  const SLOT_PITCH = BOOK_THICKNESS + BOOK_GAP;
+  const SHELF_DEPTH_X = 0.26;         // Depth of plank
+  const TIER_SPACING = 0.29;          // Vertical spacing between tiers
+  const BASE_Y = 0.26;                // Bottom tier Y
+  const SECTION_GAP = 0.08;           // Gap between category sections
+  const MIN_SECTION_LEN = 0.28;       // Minimum section length
 
   const woodMat = (state.materialTargets.wood && state.materialTargets.wood[0])
     || new THREE.MeshStandardMaterial({ color: 0xa66f3e, roughness: 0.28, metalness: 0.08 });
   const steelMat = (state.materialTargets.steel && state.materialTargets.steel[0])
     || new THREE.MeshStandardMaterial({ color: 0x6b7280, roughness: 0.4, metalness: 0.45 });
 
-  const shelfLenZ = 1.56;
-  const shelfDepthX = 0.24;
-  const tierYs = [1.02, 1.37, 1.72];
+  // Calculate section lengths proportional to book counts
+  const slotsPerTier = (count) => Math.max(1, Math.ceil(count / TIERS));
+  const sectionLen = (count) => Math.max(MIN_SECTION_LEN, slotsPerTier(count) * SLOT_PITCH + 0.06);
 
-  // Vertical slim wall mounting rails (anchored flush against Right Wall X=0 local)
-  [-0.58, 0.58].forEach(zPos => {
-    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.02, 1.06, 0.036), steelMat);
-    rail.position.set(-0.01, 1.44, zPos);
-    rail.castShadow = true;
-    rail.receiveShadow = true;
-    group.add(rail);
+  // Total length needed along the back wall
+  let totalLen = 0;
+  sortedCats.forEach((cat, idx) => {
+    totalLen += sectionLen(wallCatCounts[cat]) + (idx < sortedCats.length - 1 ? SECTION_GAP : 0);
   });
 
-  // Top decorative teak frieze & category plate
-  const topTrim = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.11, shelfLenZ), woodMat);
-  topTrim.position.set(-0.02, 1.98, 0);
-  topTrim.castShadow = true;
-  group.add(topTrim);
+  // Ensure room width (wallDistance) is wide enough for all back-wall shelves
+  const currentDist = (state.roomArchitecture && state.roomArchitecture.wallDistance) || 0.80;
+  const currentLen = (state.roomArchitecture && state.roomArchitecture.wallLength) || 0.00;
+  const wallHeight = (state.roomArchitecture && state.roomArchitecture.wallHeight) || 2.68;
+  const currentInnerWidth = 2 * ((6.642 + currentDist) - 0.080);
+  if (totalLen + 0.6 > currentInnerWidth) {
+    const neededDist = Math.ceil(((totalLen + 0.6) / 2 - 6.642 + 0.080) * 100) / 100;
+    if (neededDist > currentDist) {
+      updateRoomDimensions(neededDist, currentLen, wallHeight, false);
+    }
+  }
 
-  // White crisp category label on the wall-mounted shelf facing into the room (-X)
-  const plateCanvas = document.createElement('canvas');
-  plateCanvas.width = 768;
-  plateCanvas.height = 192;
-  const pCtx = plateCanvas.getContext('2d');
-  pCtx.fillStyle = '#ffffff';
-  pCtx.fillRect(0, 0, 768, 192);
-  pCtx.strokeStyle = '#cbd5e1';
-  pCtx.lineWidth = 6;
-  pCtx.strokeRect(4, 4, 760, 184);
-  pCtx.textAlign = 'center';
-  pCtx.textBaseline = 'middle';
-  pCtx.fillStyle = '#0f172a';
-  pCtx.font = '800 54px "Manrope", sans-serif';
-  pCtx.fillText('GENERAL & UNASSIGNED', 384, 68);
-  pCtx.fillStyle = '#475569';
-  pCtx.font = '600 40px "Noto Sans Malayalam", sans-serif';
-  pCtx.fillText('കാറ്റഗറി ഇല്ലാത്ത ബുക്കുകൾ', 384, 132);
+  // Back wall runs along X axis at the room's back Z boundary
+  const backWallZ = -((state.roomArchitecture && state.roomArchitecture.wallLength) || 0.00) - 7.1 + 0.12;
 
-  const plateTex = new THREE.CanvasTexture(plateCanvas);
-  plateTex.encoding = THREE.sRGBEncoding;
-  const plateMat = new THREE.MeshStandardMaterial({ map: plateTex, roughness: 0.35, metalness: 0.0 });
-  const plateMesh = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.085, 0.40), plateMat);
-  plateMesh.position.set(-0.042, 1.98, 0);
-  group.add(plateMesh);
+  // Build wall shelves along back wall starting from center aisle outward
+  const startX = -totalLen / 2;
+  let cursorX = startX;
+  let globalSlotBase = 0;
 
-  // 3 Wooden Planks + Steel Side End-Stops + Wall Brackets per tier
-  tierYs.forEach(ty => {
-    const plank = new THREE.Mesh(new THREE.BoxGeometry(shelfDepthX, 0.028, shelfLenZ), woodMat);
-    plank.position.set(-shelfDepthX / 2, ty, 0);
-    plank.castShadow = true;
-    plank.receiveShadow = true;
-    group.add(plank);
+  sortedCats.forEach((catId, secIdx) => {
+    const bookCount = wallCatCounts[catId];
+    const secLen = sectionLen(bookCount);
+    const group = new THREE.Group();
+    group.name = 'WallShelf_' + catId;
 
-    // Sleek steel end-stops so books sit cleanly framed at both ends
-    [-shelfLenZ / 2 + 0.014, shelfLenZ / 2 - 0.014].forEach(ez => {
-      const stop = new THREE.Mesh(new THREE.BoxGeometry(shelfDepthX - 0.02, 0.14, 0.014), steelMat);
-      stop.position.set(-shelfDepthX / 2, ty + 0.08, ez);
-      stop.castShadow = true;
-      group.add(stop);
+    // Position flush against back wall
+    const secCenterX = cursorX + secLen / 2;
+    group.position.set(secCenterX, 0, backWallZ);
+
+    // Build shelf tiers
+    const tierYs = [];
+    for (let t = 0; t < TIERS; t++) {
+      tierYs.push(BASE_Y + t * TIER_SPACING);
+    }
+
+    tierYs.forEach(ty => {
+      // Wooden plank
+      const plank = new THREE.Mesh(new THREE.BoxGeometry(secLen, 0.022, SHELF_DEPTH_X), woodMat);
+      plank.position.set(0, ty, SHELF_DEPTH_X / 2);
+      plank.castShadow = false;
+      plank.receiveShadow = false;
+      group.add(plank);
+
+      // Steel end-stops
+      [-secLen / 2 + 0.01, secLen / 2 - 0.01].forEach(ex => {
+        const stop = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.22, SHELF_DEPTH_X - 0.02), steelMat);
+        stop.position.set(ex, ty + 0.12, SHELF_DEPTH_X / 2);
+        group.add(stop);
+      });
+
+      // Wall bracket arms (lightweight spacing)
+      const bracketCount = Math.max(2, Math.ceil(secLen / 0.9));
+      for (let bi = 0; bi < bracketCount; bi++) {
+        const bx = -secLen / 2 + 0.06 + (bi / (bracketCount - 1)) * (secLen - 0.12);
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.016, SHELF_DEPTH_X - 0.03), steelMat);
+        arm.position.set(bx, ty - 0.016, SHELF_DEPTH_X / 2);
+        group.add(arm);
+        const brace = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.08, 0.02), steelMat);
+        brace.position.set(bx, ty - 0.05, 0.015);
+        group.add(brace);
+      }
     });
 
-    // Under-plank triangular / L wall brackets anchored flush to Right Wall
-    [-0.58, 0.58].forEach(bz => {
-      const arm = new THREE.Mesh(new THREE.BoxGeometry(shelfDepthX - 0.03, 0.018, 0.026), steelMat);
-      arm.position.set(-(shelfDepthX - 0.03) / 2 - 0.01, ty - 0.022, bz);
-      arm.castShadow = true;
-      group.add(arm);
-
-      const brace = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.10, 0.024), steelMat);
-      brace.position.set(-0.012, ty - 0.065, bz);
-      group.add(brace);
+    // Vertical mounting rails
+    [-secLen / 2 + 0.03, secLen / 2 - 0.03].forEach(rx => {
+      const railH = (TIERS - 1) * TIER_SPACING + 0.40;
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.03, railH, 0.02), steelMat);
+      rail.position.set(rx, BASE_Y + railH / 2 - 0.10, 0.012);
+      group.add(rail);
     });
+
+    // Category label plate on top
+    const topY = BASE_Y + (TIERS - 1) * TIER_SPACING + 0.30;
+    const plateCanvas = document.createElement('canvas');
+    const plateW = Math.max(256, Math.min(1024, Math.round(secLen * 512)));
+    plateCanvas.width = plateW;
+    plateCanvas.height = 128;
+    const pCtx = plateCanvas.getContext('2d');
+    pCtx.fillStyle = '#ffffff';
+    pCtx.fillRect(0, 0, plateW, 128);
+    pCtx.strokeStyle = '#94a3b8';
+    pCtx.lineWidth = 3;
+    pCtx.strokeRect(2, 2, plateW - 4, 124);
+    pCtx.textAlign = 'center';
+    pCtx.textBaseline = 'middle';
+    pCtx.fillStyle = '#0f172a';
+    const fontSize = Math.max(16, Math.min(36, Math.round(plateW / 14)));
+    pCtx.font = `700 ${fontSize}px "Manrope", sans-serif`;
+    const displayName = getCategoryDisplayName(catId, true) || catId;
+    pCtx.fillText(displayName.substring(0, 30), plateW / 2, 48);
+    pCtx.fillStyle = '#64748b';
+    pCtx.font = `500 ${Math.round(fontSize * 0.7)}px "Manrope", sans-serif`;
+    pCtx.fillText(`${bookCount} books`, plateW / 2, 92);
+
+    const plateTex = new THREE.CanvasTexture(plateCanvas);
+    plateTex.encoding = THREE.sRGBEncoding;
+    const plateMat = new THREE.MeshStandardMaterial({ map: plateTex, roughness: 0.35, metalness: 0.0 });
+    const plateMesh = new THREE.Mesh(new THREE.BoxGeometry(secLen * 0.8, 0.07, 0.01), plateMat);
+    plateMesh.position.set(0, topY, SHELF_DEPTH_X + 0.01);
+    group.add(plateMesh);
+
+    scene.add(group);
+    state.wallMountedShelfGroups.push(group);
+
+    // Store section info for coordinate calculation
+    group.userData = {
+      catId: catId,
+      secIdx: secIdx,
+      secLen: secLen,
+      tierYs: tierYs,
+      globalSlotBase: globalSlotBase,
+      slotsPerTier: slotsPerTier(bookCount),
+      centerX: secCenterX,
+      backWallZ: backWallZ,
+      shelfDepth: SHELF_DEPTH_X,
+      slotPitch: SLOT_PITCH
+    };
+
+    globalSlotBase += bookCount;
+    cursorX += secLen + SECTION_GAP;
   });
 
-  scene.add(group);
-  state.wallMountedShelfGroup = group;
+  // Store total slot info for coordinate lookup (both array and by-category map)
+  const sections = state.wallMountedShelfGroups.map(g => g.userData);
+  const sectionsByCat = {};
+  sections.forEach(sec => { sectionsByCat[sec.catId] = sec; });
+  state._wallShelfLayout = {
+    tiers: TIERS,
+    tierSpacing: TIER_SPACING,
+    baseY: BASE_Y,
+    slotPitch: SLOT_PITCH,
+    shelfDepth: SHELF_DEPTH_X,
+    backWallZ: backWallZ,
+    sections: sections,
+    sectionsByCat: sectionsByCat,
+    totalSlots: globalSlotBase
+  };
+
+  console.log(`Built ${state.wallMountedShelfGroups.length} wall-mounted shelf sections for ${globalSlotBase} books along back wall.`);
+
+  // Legacy compat
+  state.wallMountedShelfGroup = state.wallMountedShelfGroups[0] || null;
 }
 
 /**
- * Computes standing coordinates for unassigned books on the 3-tier Right Wall Shelf.
- * Books stand upright with spines (-X) facing neatly into the room!
+ * Computes standing coordinates for unassigned books on the dynamic Wall-Mounted Shelves.
+ * Books stand upright with spines facing outward into the room (+Z).
  */
-function computeWallShelfSlotCoordinates(idx) {
-  // Middle tier (Tier 2: 1.37) first, then Lower (Tier 1: 1.02), then Upper (Tier 3: 1.72)
-  const tierOrder = [
-    { tierNum: 2, yPlank: 1.37 },
-    { tierNum: 1, yPlank: 1.02 },
-    { tierNum: 3, yPlank: 1.72 }
-  ];
-  const slotsPerTier = 30;
-  const tierIdx = Math.floor(idx / slotsPerTier) % tierOrder.length;
-  const slotInTier = idx % slotsPerTier;
-  const tier = tierOrder[tierIdx];
+function computeWallShelfSlotCoordinates(catId, localIdx) {
+  const layout = state._wallShelfLayout;
+  if (!layout || !layout.sections || layout.sections.length === 0) {
+    // Fallback: simple grid along back wall
+    const tierOrder = [
+      { tierNum: 3, yPlank: 0.84 },
+      { tierNum: 2, yPlank: 0.55 },
+      { tierNum: 1, yPlank: 0.26 },
+      { tierNum: 4, yPlank: 1.13 },
+      { tierNum: 5, yPlank: 1.42 },
+      { tierNum: 6, yPlank: 1.71 }
+    ];
+    const slotsPerTier = 40;
+    const idx = typeof catId === 'number' ? catId : (localIdx || 0);
+    const tierIdx = Math.floor(idx / slotsPerTier) % tierOrder.length;
+    const slotInTier = idx % slotsPerTier;
+    const tier = tierOrder[tierIdx];
+    return {
+      tierNum: tier.tierNum,
+      sectionNum: 1,
+      slotInTier: slotInTier + 1,
+      position: new THREE.Vector3(
+        -3 + slotInTier * 0.038,
+        tier.yPlank + 0.014 + 0.12,
+        -7.0
+      ),
+      rotation: new THREE.Euler(0, 0, 0)
+    };
+  }
 
-  const innerWallX = getRightInnerWallX();
-  // Book thickness along Z is 0.038 + 0.006 gap = 0.044; depth along X is 0.18 inside 0.24 plank
-  const xPos = innerWallX - 0.115;
-  const yPos = tier.yPlank + 0.014 + 0.12; // plank top + half of 0.24m book height
-  const zPos = 6.08 - 0.64 + slotInTier * 0.044;
+  let secData = (layout.sectionsByCat && layout.sectionsByCat[catId]) || layout.sections[0];
+  let idxInSec = typeof localIdx === 'number' ? localIdx : 0;
+
+  const tierIdx = Math.floor(idxInSec / secData.slotsPerTier) % layout.tiers;
+  const slotInTier = idxInSec % secData.slotsPerTier;
+  const tierY = layout.baseY + tierIdx * layout.tierSpacing;
+
+  // X position within section: centered, spaced by slot pitch
+  const halfSecLen = secData.secLen / 2;
+  const xInSec = -halfSecLen + 0.03 + slotInTier * layout.slotPitch;
+  const xWorld = secData.centerX + xInSec;
+  const yWorld = tierY + 0.014 + 0.1025;
+  const zWorld = secData.backWallZ + layout.shelfDepth / 2;
 
   return {
-    tierNum: tier.tierNum,
+    tierNum: tierIdx + 1,
+    sectionNum: secData.secIdx + 1,
     slotInTier: slotInTier + 1,
-    position: new THREE.Vector3(xPos, yPos, zPos),
-    // Rotate +Z spine by -PI/2 around Y so every spine faces -X (straight out into the room!)
-    rotation: new THREE.Euler(0, -Math.PI / 2, 0)
+    position: new THREE.Vector3(xWorld, yWorld, zWorld),
+    rotation: new THREE.Euler(0, 0, 0)  // Spine faces +Z (into room)
   };
 }
 
@@ -2876,12 +3499,14 @@ function computeSmartCameraWaypoints(startX, startZ, startY, endX, endZ, endY) {
 function focusOnBook(bookMesh) {
   if (state.isNavigating) return;
   state.isNavigating = true;
+  bookMesh.matrixAutoUpdate = true;
 
   if (state.focusedBookMesh && state.focusedBookMesh !== bookMesh) {
     putBackBook(false);
   }
 
   sfx.playSwoosh();
+  upgradeBookMeshTextures(bookMesh);
   const bookData = bookMesh.userData.book;
   const slotData = bookMesh.userData.slot;
 
@@ -3031,7 +3656,7 @@ function focusOnBook(bookMesh) {
         lookZ = wp.z + ((wp.z - prevZ) / dirLen) * 1.4;
       }
 
-      const posLabel = `wp_${idx}`;
+      // posLabel removed (unused)
       const easeType = waypoints.length === 1 ? 'power2.inOut' : (isFinal ? 'power2.out' : (idx === 0 ? 'power2.in' : 'none'));
 
       tl.to(camera.position, {
@@ -3176,6 +3801,10 @@ function putBackBook(keepStandingNear = true) {
 
   const finishPutBack = () => {
     if (originalRot.order) bookMesh.rotation.order = originalRot.order;
+    if (state.books && state.books.length > 150) {
+      bookMesh.matrixAutoUpdate = false;
+      bookMesh.updateMatrix();
+    }
     state.focusedBookMesh = null;
     hideBookInspectCard();
   };
@@ -3332,7 +3961,32 @@ function onCanvasClick(event) {
     }
   }
 
-  // 2. Check if a 3D white sticker was clicked (Direct Inline Typing on Sticker ONLY — clicking wood body does NOT open any panel)
+  // 2. Check if a 3D white sticker was clicked FIRST (prioritize label meshes over wood trim on scaled shelves!)
+  if (state.shelfLabelMeshList && state.shelfLabelMeshList.length > 0) {
+    const labelHits = raycaster.intersectObjects(state.shelfLabelMeshList, false);
+    for (let i = 0; i < labelHits.length; i++) {
+      const hit = labelHits[i];
+      const obj = hit.object;
+      if (!obj || !obj.visible) continue;
+      const sName = obj.userData && obj.userData.shelfName;
+      const targetShelf = sName ? (state.shelfMap[sName] || state.shelves.find(s => s.name === sName)) : null;
+      if (!targetShelf || targetShelf.hidden) continue;
+
+      let clickedFace = 'front';
+      if (hit.face && Array.isArray(obj.material)) {
+        clickedFace = hit.face.materialIndex === 0 ? 'back' : 'front';
+      } else {
+        const centerZ = targetShelf.three_pos[2] + 0.279;
+        clickedFace = hit.point.z >= centerZ ? 'front' : 'back';
+      }
+      sfx.playClick();
+      if (state.focusedBookMesh) putBackBook(false);
+      startInlineStickerEdit(targetShelf, clickedFace);
+      return;
+    }
+  }
+
+  // 2b. Fallback check on libraryModel (wood/shelf body clicked closes any active sticker edit)
   if (state.libraryModel) {
     const hits = raycaster.intersectObjects(state.libraryModel.children, true);
     for (let i = 0; i < hits.length; i++) {
@@ -3444,14 +4098,17 @@ function onCanvasClick(event) {
 function navigateToCategory(catId) {
   const cat = state.categories.find(c => c.id === catId);
   let shelf = state.shelves.find(s =>
-    !s.hidden && (s.category === catId ||
-    (s.category_mode === 'split' && (s.category_front === catId || s.category_back === catId)))
+    !s.hidden && (
+      getShelfFaceCategory(s, 'front') === catId ||
+      getShelfFaceCategory(s, 'back') === catId ||
+      s.category === catId
+    )
   );
   if (!shelf && cat) {
     shelf = state.shelves.find(s => !s.hidden && s.side === cat.side && cat.rows && cat.rows.includes(s.row));
   }
   if (!shelf) {
-    // If unassigned/floor-stacked books exist for this category, glide to Floor Corner Stack
+    // If unassigned/wall-shelf books exist for this category, glide to the first book in that category
     const stackBook = findBookMesh(m => m.userData && m.userData.book && m.userData.book.category === catId);
     if (stackBook) {
       focusOnBook(stackBook);
@@ -3459,11 +4116,15 @@ function navigateToCategory(catId) {
     return;
   }
 
-  const isBack = shelf.category_mode === 'split' && shelf.category_back === catId && shelf.category_front !== catId;
+  const sx = getLibraryShelfScale();
+  const sy = getLibraryShelfHeightScale();
+  const frontCat = getShelfFaceCategory(shelf, 'front');
+  const backCat = getShelfFaceCategory(shelf, 'back');
+  const isBack = backCat === catId && frontCat !== catId;
   const centerZ = shelf.three_pos[2] + 0.279;
-  const camX = shelf.three_pos[0];
+  const camX = shelf._autoPosX !== undefined ? shelf._autoPosX : (shelf.three_pos[0] * sx);
   const camZ = isBack ? (centerZ - 0.85) : (centerZ + 0.85);
-  const targetLook = new THREE.Vector3(shelf.three_pos[0], 1.45, centerZ);
+  const targetLook = new THREE.Vector3(camX, 1.45 * sy, centerZ);
 
   if (camera && controls) {
     state.isOverviewMode = false;
@@ -3487,18 +4148,36 @@ function navigateToCategory(catId) {
   }
 }
 
-function populateDrawerCategories() {
+function populateDrawerCategories(filterText = '') {
   const container = document.getElementById('drawer-categories-list');
   if (!container) return;
-  container.innerHTML = state.categories.map(cat => {
-    const numBadge = cat.diagram_number ? `#${cat.diagram_number} ` : '';
+  const searchEl = document.getElementById('drawer-category-search');
+  const countEl = document.getElementById('drawer-cat-count');
+  const q = (filterText || (searchEl ? searchEl.value : '') || '').trim().toLowerCase();
+
+  const filtered = (state.categories || []).filter(cat => {
+    if (!q) return true;
+    const catTitle = getCategoryDisplayName(cat.id, false).toLowerCase();
+    const shortCat = getCategoryDisplayName(cat.id, true).toLowerCase();
+    const numStr = cat.diagram_number ? `#${cat.diagram_number}` : '';
+    return catTitle.includes(q) || shortCat.includes(q) || numStr.includes(q);
+  });
+
+  if (countEl) countEl.textContent = String(filtered.length);
+
+  container.innerHTML = filtered.map(cat => {
+    const numText = cat.diagram_number ? `#${cat.diagram_number}` : '';
     const catTitle = getCategoryDisplayName(cat.id, false);
     const shortCat = getCategoryDisplayName(cat.id, true);
+    const isActive = state.currentCategory === cat.id;
     return `
-      <div class="drawer-cat-chip" data-category="${cat.id}" title="${catTitle}">
-        <span class="drawer-cat-dot" style="background: ${cat.color || '#38bdf8'};"></span>
-        <span class="drawer-cat-name">${numBadge}${shortCat}</span>
-      </div>
+      <button type="button" class="drawer-cat-chip${isActive ? ' active' : ''}" data-category="${cat.id}" title="${catTitle}">
+        <span class="drawer-cat-dot" style="background: ${cat.color || '#B45309'};"></span>
+        <span class="drawer-cat-text">
+          ${numText ? `<span class="drawer-cat-num">${numText}</span>` : ''}
+          <span class="drawer-cat-name">${shortCat}</span>
+        </span>
+      </button>
     `;
   }).join('');
 
@@ -3508,6 +4187,7 @@ function populateDrawerCategories() {
       const catId = chip.dataset.category;
       state.isOverviewMode = false;
       navigateToCategory(catId);
+      populateDrawerCategories();
       const menuDrawer = document.getElementById('menu-drawer');
       const menuBackdrop = document.getElementById('menu-drawer-backdrop');
       if (menuDrawer) menuDrawer.classList.remove('active');
@@ -3515,6 +4195,70 @@ function populateDrawerCategories() {
     });
   });
 }
+
+(function initEditorialDrawerControls() {
+  const setup = () => {
+    const drawer = document.getElementById('menu-drawer');
+    const lightBtn = document.getElementById('theme-light-btn');
+    const darkBtn = document.getElementById('theme-dark-btn');
+    const fontSel = document.getElementById('font-family-select');
+    const searchInput = document.getElementById('drawer-category-search');
+
+    const applyDrawerTheme = (isNight, persist = true) => {
+      document.documentElement.classList.toggle('ed-night-app', isNight);
+      if (drawer) drawer.classList.toggle('ed-night', isNight);
+      if (lightBtn) {
+        lightBtn.classList.toggle('active', !isNight);
+        lightBtn.setAttribute('aria-pressed', String(!isNight));
+      }
+      if (darkBtn) {
+        darkBtn.classList.toggle('active', isNight);
+        darkBtn.setAttribute('aria-pressed', String(isNight));
+      }
+      if (persist) localStorage.setItem('smart_library_drawer_theme', isNight ? 'night' : 'paper');
+    };
+
+    const savedTheme = localStorage.getItem('smart_library_drawer_theme');
+    applyDrawerTheme(savedTheme === 'night', false);
+
+    if (lightBtn) lightBtn.addEventListener('click', () => { sfx.playClick(); applyDrawerTheme(false, true); });
+    if (darkBtn) darkBtn.addEventListener('click', () => { sfx.playClick(); applyDrawerTheme(true, true); });
+
+    const applyDrawerFont = (fontName, persist = true) => {
+      if (fontName) {
+        document.documentElement.style.setProperty('--font-main', `"${fontName}", sans-serif`);
+        document.body.style.fontFamily = `"${fontName}", sans-serif`;
+      }
+      if (drawer && fontName) {
+        drawer.style.fontFamily = `"${fontName}", sans-serif`;
+      }
+      if (fontSel && fontName) fontSel.value = fontName;
+      if (persist && fontName) localStorage.setItem('smart_library_drawer_font', fontName);
+    };
+
+    const savedFont = localStorage.getItem('smart_library_drawer_font');
+    if (savedFont) applyDrawerFont(savedFont, false);
+
+    if (fontSel) {
+      fontSel.addEventListener('change', (e) => {
+        sfx.playClick();
+        applyDrawerFont(e.target.value, true);
+      });
+    }
+
+    if (searchInput) {
+      searchInput.addEventListener('input', (e) => {
+        populateDrawerCategories(e.target.value);
+      });
+    }
+  };
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', setup);
+  } else {
+    setup();
+  }
+})();
 
 // ==========================================================================
 // Data Ingestion Terminal & Smart Middle-Out Shelf Placement
@@ -3526,7 +4270,7 @@ function openDataTerminalModal() {
   if (!modal) return;
   modal.style.display = 'flex';
   if (window.lucide && window.lucide.createIcons) {
-    try { lucide.createIcons(); } catch (e) { }
+    try { lucide.createIcons(); } catch (e) { /* ignored */ }
   }
 }
 
@@ -3553,7 +4297,7 @@ function parseTerminalData(rawText) {
         });
         if (books.length > 0) return books;
       }
-    } catch (e) { }
+    } catch (e) { /* ignored */ }
   }
 
   // 2. SQL INSERT INTO ... VALUES (...)
@@ -3611,34 +4355,74 @@ function parseTerminalData(rawText) {
 }
 
 // Allocator: Fills middle rack (Rack 3) -> upper (4, 5) -> lower (2, 1)
-function allocateMiddleOutSlot(category, assignedSlots) {
-  const catLower = (category || '').toLowerCase();
-  let matchedCat = state.categories.find(c => c.id.toLowerCase() === catLower || c.name.toLowerCase().includes(catLower));
+function ensureCategoryExists(rawCatName) {
+  const clean = (rawCatName || '').trim();
+  if (!clean) return state.categories[0] || { id: 'general', name: 'General', side: 'left', rows: [] };
+  const catLower = clean.toLowerCase();
+  let matchedCat = state.categories.find(c => {
+    if (c.id.toLowerCase() === catLower || (c.name || '').toLowerCase().includes(catLower)) return true;
+    if (c.names && Object.values(c.names).some(n => (n || '').toLowerCase().includes(catLower))) return true;
+    return false;
+  });
   if (!matchedCat) {
-    matchedCat = state.categories[0] || { id: 'general', name: 'General', side: 'left' };
+    const slug = clean.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || `cat_${Date.now().toString().slice(-4)}`;
+    const palette = ['#38bdf8', '#a855f7', '#10b981', '#f59e0b', '#ec4899', '#6366f1'];
+    matchedCat = {
+      id: slug,
+      name: clean,
+      color: palette[state.categories.length % palette.length],
+      side: 'left',
+      rows: [],
+      isNewAuto: true
+    };
+    state.categories.push(matchedCat);
   }
+  return matchedCat;
+}
 
-  let candidateShelves = state.shelves.filter(s => s.category === matchedCat.id || s.category_front === matchedCat.id || s.category_back === matchedCat.id);
+function allocateMiddleOutSlot(category, assignedSlots) {
+  const matchedCat = ensureCategoryExists(category);
+
+  const candidateShelves = state.shelves.filter(s => !s.hidden && (
+    getShelfFaceCategory(s, 'front') === matchedCat.id ||
+    getShelfFaceCategory(s, 'back') === matchedCat.id ||
+    s.category === matchedCat.id
+  ));
+
+  // If no shelf is assigned to this category yet, leave it for Wall Shelf until a shelf is assigned!
   if (candidateShelves.length === 0) {
-    candidateShelves = state.shelves.filter(s => s.side === matchedCat.side);
+    return {
+      unassignedShelf: true,
+      shelf: 'Wall Shelf (Pending)',
+      shelfObj: null,
+      face: 'front',
+      rack: 'Wall',
+      bay: 1,
+      slotInBay: 1,
+      category: matchedCat.id,
+      categoryName: matchedCat.name
+    };
   }
-  if (candidateShelves.length === 0) candidateShelves = state.shelves;
 
   // Priority order: Rack 3 (middle) -> Rack 4 -> Rack 5 -> Rack 2 -> Rack 1
   const rackPriority = [3, 4, 5, 2, 1];
+  const slotsPerBay = getEffectiveSlotsPerBay(false);
 
   for (const shelf of candidateShelves) {
-    const faces = (shelf.category_mode === 'split' && shelf.category_back === matchedCat.id) ? ['back', 'front'] : ['front', 'back'];
+    const validFaces = [];
+    if (getShelfFaceCategory(shelf, 'front') === matchedCat.id) validFaces.push('front');
+    if (getShelfFaceCategory(shelf, 'back') === matchedCat.id) validFaces.push('back');
+    const faces = validFaces.length > 0 ? validFaces : ['front'];
+
     for (const face of faces) {
       for (const rack of rackPriority) {
         const totalBays = shelf.is_half ? 1 : 2;
         for (let bay = 1; bay <= totalBays; bay++) {
-          for (let slot = 1; slot <= 14; slot++) {
+          for (let slot = 1; slot <= slotsPerBay; slot++) {
             const key = `${shelf.name}_${face}_${rack}_${bay}_${slot}`;
             const isOccupiedInState = state.books.some(b => {
               if (b.customShelf === shelf.name) {
-                const s = b.customSlot || {};
-                return s.rack === rack && s.bay === bay && s.slotInBay === slot && (s.face || 'front') === face;
+                return b.customRack === rack && b.customBay === bay && b.customSlot === slot && (b.customFace || 'front') === face;
               }
               return false;
             });
@@ -3647,6 +4431,7 @@ function allocateMiddleOutSlot(category, assignedSlots) {
             if (!isOccupiedInState && !isOccupiedInBatch) {
               assignedSlots.add(key);
               return {
+                unassignedShelf: false,
                 shelf: shelf.name,
                 shelfObj: shelf,
                 face,
@@ -3664,10 +4449,11 @@ function allocateMiddleOutSlot(category, assignedSlots) {
   }
 
   return {
-    shelf: candidateShelves[0].name,
-    shelfObj: candidateShelves[0],
+    unassignedShelf: true,
+    shelf: 'Wall Shelf (Full)',
+    shelfObj: null,
     face: 'front',
-    rack: 3,
+    rack: 'Wall',
     bay: 1,
     slotInBay: 1,
     category: matchedCat.id,
@@ -4691,7 +5477,7 @@ function setupEventListeners() {
       window.applyCameraControlMode();
     }
     if (window.lucide && window.lucide.createIcons) {
-      try { lucide.createIcons(); } catch (e) { }
+      try { lucide.createIcons(); } catch (e) { /* ignored */ }
     }
   }
 
@@ -4837,6 +5623,87 @@ function setupEventListeners() {
     resetRoomDimensions();
   });
 
+  const autoFitCb = document.getElementById('auto-fit-shelves-cb');
+  if (autoFitCb) {
+    autoFitCb.checked = state.libraryScaleConfig.autoFitShelves !== false;
+    autoFitCb.addEventListener('change', (e) => {
+      state.libraryScaleConfig.autoFitShelves = e.target.checked;
+      localStorage.setItem('smart_library_auto_fit_shelves', e.target.checked.toString());
+      applyLibraryScaleAndCapacity(true);
+    });
+  }
+
+  // Library / Shelf Scale, Height, Bay Capacity & Book Thickness sliders
+  const shelfScaleSlider = document.getElementById('shelf-scale-slider');
+  const shelfHeightSlider = document.getElementById('shelf-height-slider');
+  const slotsPerBaySlider = document.getElementById('slots-per-bay-slider');
+  const slotsPerBayAuto = document.getElementById('slots-per-bay-auto');
+  const bookThicknessSlider = document.getElementById('book-thickness-slider');
+
+  if (shelfScaleSlider) {
+    shelfScaleSlider.addEventListener('input', (e) => {
+      state.libraryScaleConfig.shelfScale = parseFloat(e.target.value) || 1.0;
+      applyLibraryScaleAndCapacity(true);
+    });
+  }
+  if (shelfHeightSlider) {
+    shelfHeightSlider.addEventListener('input', (e) => {
+      state.libraryScaleConfig.shelfHeightScale = parseFloat(e.target.value) || 1.0;
+      applyLibraryScaleAndCapacity(true);
+    });
+  }
+  if (slotsPerBayAuto) {
+    slotsPerBayAuto.addEventListener('change', (e) => {
+      state.libraryScaleConfig.slotsPerBayAuto = e.target.checked;
+      applyLibraryScaleAndCapacity(true);
+    });
+  }
+  if (slotsPerBaySlider) {
+    slotsPerBaySlider.addEventListener('input', (e) => {
+      state.libraryScaleConfig.slotsPerBayAuto = false;
+      state.libraryScaleConfig.slotsPerBay = parseInt(e.target.value, 10) || 14;
+      applyLibraryScaleAndCapacity(true);
+    });
+  }
+  if (bookThicknessSlider) {
+    bookThicknessSlider.addEventListener('input', (e) => {
+      const cm = parseFloat(e.target.value) || 1.8;
+      state.libraryScaleConfig.defaultBookThickness = cm / 100;
+      applyLibraryScaleAndCapacity(true);
+    });
+  }
+
+  const bookHeightSlider = document.getElementById('book-height-slider');
+  if (bookHeightSlider) {
+    bookHeightSlider.addEventListener('input', (e) => {
+      const cm = parseFloat(e.target.value) || 25.0;
+      state.libraryScaleConfig.defaultBookHeight = cm / 100;
+      applyLibraryScaleAndCapacity(true);
+    });
+  }
+
+  const bookDepthSlider = document.getElementById('book-depth-slider');
+  if (bookDepthSlider) {
+    bookDepthSlider.addEventListener('input', (e) => {
+      const cm = parseFloat(e.target.value) || 18.0;
+      state.libraryScaleConfig.defaultBookDepth = cm / 100;
+      applyLibraryScaleAndCapacity(true);
+    });
+  }
+
+  const addBookCatSel = document.getElementById('book-category');
+  if (addBookCatSel) {
+    addBookCatSel.addEventListener('change', syncAddBookFaceOptions);
+  }
+
+  const addBookThickSel = document.getElementById('book-thickness');
+  const addBookThickCustom = document.getElementById('book-thickness-custom-cm');
+  if (addBookThickSel && addBookThickCustom) {
+    addBookThickSel.addEventListener('change', () => {
+      addBookThickCustom.style.display = addBookThickSel.value === 'custom' ? 'block' : 'none';
+    });
+  }
+
   // Data Terminal Modal listeners
   addSafeListener('close-terminal-modal-btn', 'click', () => {
     const termModal = document.getElementById('data-terminal-modal');
@@ -4900,17 +5767,18 @@ function setupEventListeners() {
 
       // Middle-out slot allocation
       const assignedSlots = new Set();
+      const defaultThick = getEffectiveBookThickness(null);
       parsedTerminalBooks = list.map(b => {
         const alloc = allocateMiddleOutSlot(b.category, assignedSlots);
-        return { ...b, alloc };
+        return { ...b, alloc, thickness: defaultThick };
       });
 
       if (parsedCountEl) parsedCountEl.textContent = parsedTerminalBooks.length;
       if (importBtn) importBtn.disabled = false;
 
-      // Render preview table
+      // Render preview table with per-book thickness selector
       if (previewTbody) {
-        previewTbody.innerHTML = parsedTerminalBooks.map(b => {
+        previewTbody.innerHTML = parsedTerminalBooks.map((b, idx) => {
           return `
             <tr>
               <td><strong>${b.title}</strong></td>
@@ -4919,20 +5787,101 @@ function setupEventListeners() {
               <td><code>${b.barcode}</code></td>
               <td>${b.book_number}</td>
               <td><span style="color: #34d399; font-weight: 700;">${b.alloc.shelf} • Rack ${b.alloc.rack}</span></td>
+              <td>
+                <select class="term-row-thickness" data-idx="${idx}" style="font-size: 0.74rem; padding: 3px 6px; background: #0f172a; color: #f1f5f9; border: 1px solid rgba(255,255,255,0.2); border-radius: 5px;">
+                  <option value="0.020" ${Math.abs(b.thickness - 0.020) < 0.002 ? 'selected' : ''}>2.0 cm (Very Thin)</option>
+                  <option value="0.026" ${Math.abs(b.thickness - 0.026) < 0.002 ? 'selected' : ''}>2.6 cm (Thin)</option>
+                  <option value="0.038" ${Math.abs(b.thickness - 0.038) < 0.002 ? 'selected' : ''}>3.8 cm (Normal)</option>
+                  <option value="0.052" ${Math.abs(b.thickness - 0.052) < 0.002 ? 'selected' : ''}>5.2 cm (Thick)</option>
+                </select>
+              </td>
             </tr>
           `;
         }).join('');
+
+        previewTbody.querySelectorAll('.term-row-thickness').forEach(sel => {
+          sel.addEventListener('change', (e) => {
+            const idx = parseInt(e.target.dataset.idx, 10);
+            if (parsedTerminalBooks[idx]) {
+              parsedTerminalBooks[idx].thickness = parseFloat(e.target.value) || 0.038;
+            }
+          });
+        });
       }
       if (previewSection) previewSection.style.display = 'block';
     });
   }
 
+  const bulkThickSel = document.getElementById('terminal-bulk-thickness');
+  const bulkThickCm = document.getElementById('terminal-bulk-thickness-cm');
+  if (bulkThickSel && bulkThickCm) {
+    bulkThickSel.addEventListener('change', () => {
+      bulkThickCm.style.display = bulkThickSel.value === 'custom' ? 'inline-block' : 'none';
+    });
+  }
+
+  addSafeListener('apply-terminal-thickness-btn', 'click', () => {
+    if (!parsedTerminalBooks.length) return;
+    sfx.playClick();
+    let meters = 0.038;
+    if (bulkThickSel) {
+      if (bulkThickSel.value === 'custom' && bulkThickCm) {
+        const cm = Math.max(1.5, Math.min(7.0, parseFloat(bulkThickCm.value) || 3.8));
+        meters = cm / 100;
+      } else {
+        meters = parseFloat(bulkThickSel.value) || 0.038;
+      }
+    }
+    const scopeEl = document.getElementById('terminal-bulk-scope');
+    const scope = scopeEl ? scopeEl.value : 'all';
+    const halfIdx = Math.ceil(parsedTerminalBooks.length / 2);
+
+    parsedTerminalBooks.forEach((b, idx) => {
+      const match = scope === 'all'
+        || (scope === 'first_half' && idx < halfIdx)
+        || (scope === 'second_half' && idx >= halfIdx)
+        || (scope === 'alternate' && idx % 2 === 0);
+      if (match) {
+        b.thickness = meters;
+      }
+    });
+
+    if (previewTbody) {
+      previewTbody.querySelectorAll('.term-row-thickness').forEach(sel => {
+        const idx = parseInt(sel.dataset.idx, 10);
+        const val = parsedTerminalBooks[idx] ? parsedTerminalBooks[idx].thickness : 0.038;
+        const valStr = val.toFixed(3);
+        if (!Array.from(sel.options).some(o => o.value === valStr)) {
+          const opt = document.createElement('option');
+          opt.value = valStr;
+          opt.textContent = `${(val * 100).toFixed(1)} cm (Custom)`;
+          sel.appendChild(opt);
+        }
+        sel.value = valStr;
+      });
+    }
+  });
+
   if (importBtn) {
-    importBtn.addEventListener('click', () => {
+    importBtn.addEventListener('click', async () => {
       if (parsedTerminalBooks.length === 0) return;
       sfx.playClick();
 
+      // Persist any newly auto-created categories first
+      const newCats = state.categories.filter(c => c.isNewAuto);
+      for (const nc of newCats) {
+        delete nc.isNewAuto;
+        try {
+          await fetch('/api/categories', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(nc)
+          });
+        } catch (e) { /* ignored */ }
+      }
+
       const palette = ['#1e3a8a', '#991b1b', '#065f46', '#854d0e', '#581c87', '#155e75', '#831843'];
+      const importedBooks = [];
       parsedTerminalBooks.forEach((b, idx) => {
         const newBook = {
           id: b.book_number || `BK-${Date.now()}-${idx}`,
@@ -4941,28 +5890,48 @@ function setupEventListeners() {
           category: b.alloc.category,
           barcode: b.barcode,
           color: palette[idx % palette.length],
-          customShelf: b.alloc.shelf,
-          customSlot: {
-            face: b.alloc.face,
-            rack: b.alloc.rack,
-            bay: b.alloc.bay,
-            slotInBay: b.alloc.slotInBay
-          }
+          thickness: b.thickness || getEffectiveBookThickness(null)
         };
+        if (!b.alloc.unassignedShelf && b.alloc.shelfObj) {
+          newBook.customShelf = b.alloc.shelf;
+          newBook.customFace = b.alloc.face;
+          newBook.customRack = b.alloc.rack;
+          newBook.customBay = b.alloc.bay;
+          newBook.customSlot = b.alloc.slotInBay;
+        }
         state.books.push(newBook);
+        importedBooks.push(newBook);
       });
+
+      for (const nb of importedBooks) {
+        try {
+          await fetch('/api/books', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(nb)
+          });
+        } catch (e) { /* ignored */ }
+      }
 
       try {
         localStorage.setItem('smart_library_custom_books', JSON.stringify(state.books));
-      } catch (e) { }
+      } catch (e) { /* ignored */ }
 
+      renderCategoryPills();
+      populateCategorySelect();
+      populateDrawerCategories();
       rebuildAll3DBooks();
       renderManageBooksTable();
 
       const modal = document.getElementById('data-terminal-modal');
       if (modal) modal.style.display = 'none';
 
-      alert(`${parsedTerminalBooks.length} ബുക്കുകൾ ഷെൽഫിൽ മിഡിൽ-ഔട്ട് ഓർഡറിൽ (Rack 3 നടുവിൽ നിന്ന്) വിജയകരമായി ചേർത്തു!`);
+      const pendingCount = parsedTerminalBooks.filter(b => b.alloc && b.alloc.unassignedShelf).length;
+      if (pendingCount > 0) {
+        alert(`${parsedTerminalBooks.length} ബുക്കുകൾ ചേർത്തു! (${pendingCount} എണ്ണം ഷെൽഫ് കാറ്റഗറി സെറ്റ് ചെയ്യുന്നതുവരെ Wall Shelf-ൽ ഇരിക്കും—ഷെൽഫിൽ കാറ്റഗറി സെറ്റ് ചെയ്യുമ്പോൾ തനിയെ ആ ഷെൽഫിലേക്ക് മാറും!)`);
+      } else {
+        alert(`${parsedTerminalBooks.length} ബുക്കുകൾ ഷെൽഫിൽ മിഡിൽ-ഔട്ട് ഓർഡറിൽ (Rack 3 നടുവിൽ നിന്ന്) വിജയകരമായി ചേർത്തു!`);
+      }
 
       if (parsedTerminalBooks.length > 0 && parsedTerminalBooks[0].alloc) {
         const firstShelf = parsedTerminalBooks[0].alloc.shelfObj;
@@ -5291,10 +6260,19 @@ function setupEventListeners() {
 
       rebuildAll3DBooks();
       rebuild3DCategorySigns();
+      rebuildAllBuiltinShelfStickers();
       renderCategoryPills();
+      populateDrawerCategories();
       renderShelvesTable();
       document.getElementById('shelf-inspect-card').style.display = 'none';
       highlightActiveShelf(null);
+
+      const navCat = shelf.category_front || shelf.category_back || shelf.category;
+      if (navCat) {
+        state.activeCategory = navCat;
+        renderCategoryPills();
+        navigateToCategory(navCat);
+      }
     });
   }
 
@@ -5314,6 +6292,7 @@ function setupEventListeners() {
 
       if (shelf.category) {
         document.getElementById('book-category').value = shelf.category;
+        syncAddBookFaceOptions();
       }
       lucide.createIcons();
     });
@@ -5395,18 +6374,95 @@ function setupEventListeners() {
   });
 }
 
+function malayalamToRoman(text) {
+  if (!text) return '';
+  const cons = {
+    'ക':'k','ഖ':'kh','ഗ':'g','ഘ':'gh','ങ':'ng',
+    'ച':'ch','ഛ':'ch','ജ':'j','ഝ':'jh','ഞ':'nj',
+    'ട':'t','ഠ':'t','ഡ':'d','ഢ':'d','ണ':'n',
+    'ത':'th','ഥ':'th','ദ':'d','ധ':'dh','ന':'n','ഩ':'n',
+    'പ':'p','ഫ':'f','ബ':'b','ഭ':'bh','മ':'m',
+    'യ':'y','ര':'r','ല':'l','വ':'v','ശ':'sh','ഷ':'sh','സ':'s','ഹ':'h',
+    'ള':'l','ഴ':'zh','റ':'r'
+  };
+  const indepVowels = {
+    'അ':'a','ആ':'aa','ഇ':'i','ഈ':'ee','ഉ':'u','ഊ':'oo','ഋ':'ri',
+    'എ':'e','ഏ':'e','ഐ':'ai','ഒ':'o','ഓ':'o','ഔ':'au','അം':'am'
+  };
+  const depVowels = {
+    'ാ':'aa','ി':'i','ീ':'ee','ു':'u','ൂ':'oo','ൃ':'ri',
+    'െ':'e','േ':'e','ൈ':'ai','ൊ':'o','ോ':'o','ൗ':'au','ം':'m','ഃ':'h'
+  };
+  const chillu = { 'ൺ':'n','ൻ':'n','ർ':'r','ൽ':'l','ൾ':'l','ൿ':'k' };
+  const virama = '്';
+
+  let out = '';
+  const chars = Array.from(text.toLowerCase());
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    if (chillu[ch]) {
+      out += chillu[ch];
+    } else if (indepVowels[ch]) {
+      out += indepVowels[ch];
+    } else if (cons[ch]) {
+      const next = chars[i + 1];
+      if (next === virama) {
+        out += cons[ch];
+        i++;
+      } else if (next && depVowels[next]) {
+        out += cons[ch] + depVowels[next];
+        i++;
+      } else {
+        out += cons[ch] + 'a';
+      }
+    } else if (depVowels[ch]) {
+      out += depVowels[ch];
+    } else if (ch !== virama && ch !== '\u200d' && ch !== '\u200c') {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function normalizeSearchFuzzy(text) {
+  return malayalamToRoman(text || '')
+    .toLowerCase()
+    .replace(/aa/g, 'a')
+    .replace(/ee|ii/g, 'i')
+    .replace(/oo|uu/g, 'u')
+    .replace(/th/g, 't')
+    .replace(/dh/g, 'd')
+    .replace(/kh/g, 'k')
+    .replace(/gh/g, 'g')
+    .replace(/bh/g, 'b')
+    .replace(/ph/g, 'f')
+    .replace(/sh/g, 's')
+    .replace(/zh/g, 'z')
+    .replace(/([a-z])\1+/g, '$1')
+    .replace(/[^a-z0-9]/g, '');
+}
+
 function performSearch(query) {
   const searchDropdown = document.getElementById('search-dropdown');
   const resultsList = document.getElementById('search-results-list');
   const resultsCount = document.getElementById('results-count');
 
-  // Match Title, Author, Barcode, or Category
+  const qRaw = (query || '').trim().toLowerCase();
+  const qFuzzy = normalizeSearchFuzzy(qRaw);
+
+  // Match Title, Author, Barcode, or Category in BOTH Malayalam and English/Manglish
   const matches = state.books.filter(b => {
-    const titleMatch = b.title.toLowerCase().includes(query);
-    const authorMatch = b.author.toLowerCase().includes(query);
-    const barcodeMatch = (b.barcode || '').includes(query);
-    const catMatch = (b.category || '').toLowerCase().includes(query);
-    return titleMatch || authorMatch || barcodeMatch || catMatch;
+    const catObj = state.categories.find(c => c.id === b.category);
+    const catNames = catObj && catObj.names ? Object.values(catObj.names).join(' ') : '';
+    const catDisplay = getCategoryDisplayName(b.category, false);
+    const combinedRaw = `${b.title || ''} ${b.author || ''} ${b.barcode || ''} ${b.category || ''} ${catDisplay} ${catNames}`.toLowerCase();
+
+    if (combinedRaw.includes(qRaw)) return true;
+    if (qFuzzy.length >= 2) {
+      const combinedFuzzy = normalizeSearchFuzzy(combinedRaw);
+      if (combinedFuzzy.includes(qFuzzy)) return true;
+    }
+    return false;
   });
 
   resultsCount.textContent = `${matches.length} ${window.t ? window.t('found_books_suffix') : 'books found'}`;
@@ -5414,9 +6470,14 @@ function performSearch(query) {
   if (matches.length === 0) {
     resultsList.innerHTML = `<div class="no-results">${window.t ? window.t('no_books_found') : 'No matching books found'}</div>`;
   } else {
-    resultsList.innerHTML = matches.map(book => {
+    resultsList.innerHTML = matches.slice(0, 60).map(book => {
       const catObj = state.categories.find(c => c.id === book.category);
       const catLabel = getCategoryDisplayName(book.category, true);
+      const showCard = state.kohaShowCardPublic !== false || document.body.classList.contains('admin-mode');
+      const cardTag = showCard && book.borrowerCardNumber ? ` • Card: ${book.borrowerCardNumber}` : '';
+      const checkoutBadge = book.checkedOut
+        ? `<span class="item-badge" style="background: rgba(239,68,68,0.2); color: #fca5a5;">Issued: ${book.borrowerName || 'Member'}${cardTag}</span>`
+        : '';
       return `
         <div class="search-item" data-id="${book.id}">
           <div class="item-spine-thumb" style="background-color: ${book.color || '#3b82f6'};"></div>
@@ -5426,6 +6487,7 @@ function performSearch(query) {
               <span>${book.author}</span>
               <span class="item-badge">${book.barcode || ''}</span>
               <span class="item-badge" style="color: ${catObj ? catObj.color : '#fff'}">${catLabel}</span>
+              ${checkoutBadge}
             </div>
           </div>
           <i data-lucide="arrow-right" style="width: 16px; height: 16px; color: #94a3b8;"></i>
@@ -5436,12 +6498,18 @@ function performSearch(query) {
     resultsList.querySelectorAll('.search-item').forEach(item => {
       item.addEventListener('click', () => {
         const bookId = item.dataset.id;
+        const bookObj = state.books.find(b => b.id === bookId);
         const targetMesh = findBookMesh(m => m.userData && m.userData.book && m.userData.book.id === bookId);
         if (targetMesh) {
           searchDropdown.style.display = 'none';
           document.getElementById('search-input').value = '';
           document.getElementById('clear-search-btn').style.display = 'none';
           focusOnBook(targetMesh);
+        } else if (bookObj && bookObj.checkedOut) {
+          searchDropdown.style.display = 'none';
+          document.getElementById('search-input').value = '';
+          document.getElementById('clear-search-btn').style.display = 'none';
+          showBookInspectCard(bookObj, { isCheckedOut: true });
         }
       });
     });
@@ -5529,7 +6597,9 @@ function populateCategorySelect() {
       opts.push(`<option value="${eid}">${getCategoryDisplayName(eid, false)}</option>`);
     }
   });
+  opts.push(`<option value="__new__">+ പുതിയ കാറ്റഗറി ചേർക്കുക (New Category)...</option>`);
   select.innerHTML = opts.join('');
+  syncAddBookFaceOptions();
 }
 
 // ==========================================================================
@@ -5565,6 +6635,7 @@ function setupShelfInteractionBoxes() {
   });
 }
 
+// eslint-disable-next-line no-unused-vars
 function getDeweyPresetForCategory(catId, catName) {
   const map = {
     novels: { code: '800 - 899', title: 'LITERATURE' },
@@ -5759,6 +6830,7 @@ function createBuiltinShelfStickerCanvas(shelf, face = 'front') {
 }
 
 // Compatibility wrapper
+// eslint-disable-next-line no-unused-vars
 function createShelfStickerCanvas(shelf, face) {
   return createBuiltinShelfStickerCanvas(shelf, face);
 }
@@ -5883,15 +6955,17 @@ function startInlineStickerEdit(shelf, face = 'front') {
   if (hintTxt && window.t) hintTxt.textContent = window.t('inline_typing_hint');
 
   // Gently frame the sticker ONLY if far away (> 2.2m) so typing is effortless to read
+  const sy = getLibraryShelfHeightScale();
   const centerZ = shelf.three_pos[2] + 0.279;
-  const stickerX = shelf.three_pos[0];
+  const stickerX = shelf._autoPosX !== undefined ? shelf._autoPosX : (shelf.three_pos[0] * (shelf._autoScaleX || getLibraryShelfScale()));
+  const stickerY = 1.98 * sy;
   const stickerZ = face === 'back' ? (centerZ - 0.30) : (centerZ + 0.30);
-  const stickerPos = new THREE.Vector3(stickerX, 1.98, stickerZ);
+  const stickerPos = new THREE.Vector3(stickerX, stickerY, stickerZ);
   if (camera && camera.position.distanceTo(stickerPos) > 2.2) {
     const camZ = face === 'back' ? (centerZ - 0.85) : (centerZ + 0.85);
-    gsap.to(camera.position, { x: stickerX, y: 1.84, z: camZ, duration: 0.75, ease: 'power2.out', onUpdate: () => controls && controls.update() });
+    gsap.to(camera.position, { x: stickerX, y: Math.max(1.4, stickerY - 0.14), z: camZ, duration: 0.75, ease: 'power2.out', onUpdate: () => controls && controls.update() });
     if (controls && controls.target) {
-      gsap.to(controls.target, { x: stickerX, y: 1.97, z: stickerZ, duration: 0.75, ease: 'power2.out', onUpdate: () => controls && controls.update() });
+      gsap.to(controls.target, { x: stickerX, y: stickerY, z: stickerZ, duration: 0.75, ease: 'power2.out', onUpdate: () => controls && controls.update() });
     }
   }
 
@@ -5928,7 +7002,7 @@ function startInlineStickerEdit(shelf, face = 'front') {
     }
     inp.value = currentText;
     inp.focus();
-    try { inp.setSelectionRange(currentText.length, currentText.length); } catch (e) { }
+    try { inp.setSelectionRange(currentText.length, currentText.length); } catch (e) { /* ignored */ }
   }
 
   updateBuiltinShelfSticker(shelf, face);
@@ -6007,7 +7081,9 @@ async function finishInlineStickerEdit(save = true) {
     }
 
     rebuildAll3DBooks();
+    rebuild3DCategorySigns();
     renderCategoryPills();
+    populateDrawerCategories();
     renderShelvesTable();
   }
 
@@ -6180,6 +7256,7 @@ async function resetInspectedShelfPosition() {
 // ==========================================================================
 // Shelf Direct Click Inspection
 // ==========================================================================
+// eslint-disable-next-line no-unused-vars
 function openShelfInspectCard(shelf, face = 'front') {
   state.inspectedShelf = shelf;
   state.inspectedFace = face || 'front';
@@ -6312,7 +7389,10 @@ async function assignCategoryToShelfRow(side, row, categoryId) {
 
   state.shelves.forEach(s => {
     if (s.side === side && s.row === rowInt) {
+      s.category_mode = 'single';
       s.category = categoryId;
+      s.category_front = categoryId;
+      s.category_back = categoryId;
     }
   });
 
@@ -6336,7 +7416,14 @@ async function assignCategoryToShelfRow(side, row, categoryId) {
     await fetch('/api/shelves/category', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ side, row: rowInt, categoryId })
+      body: JSON.stringify({
+        side,
+        row: rowInt,
+        categoryId,
+        categoryMode: 'single',
+        categoryFront: categoryId,
+        categoryBack: categoryId
+      })
     });
   } catch (err) {
     console.warn('Backend update failed:', err);
@@ -6344,9 +7431,13 @@ async function assignCategoryToShelfRow(side, row, categoryId) {
 
   rebuildAll3DBooks();
   rebuild3DCategorySigns();
+  rebuildAllBuiltinShelfStickers();
+  state.activeCategory = categoryId;
   renderCategoryPills();
   populateCategorySelect();
+  populateDrawerCategories();
   renderShelvesTable();
+  navigateToCategory(categoryId);
 }
 
 function renderShelvesTable(wingFilter = 'all') {
@@ -6583,7 +7674,10 @@ function showBookInspectCard(book, slot) {
 
   const statusPill = document.getElementById('inspect-status-pill');
   if (statusPill) {
-    if (slot && slot.isWallShelf) {
+    if (book.checkedOut || (slot && slot.isCheckedOut)) {
+      statusPill.textContent = 'Checked Out (Issued)';
+      statusPill.classList.add('floor-stack');
+    } else if (slot && slot.isWallShelf) {
       statusPill.textContent = window.t ? window.t('status_wall_shelf') : 'Wall Shelf';
       statusPill.classList.add('floor-stack');
     } else if (slot && slot.isFloorStack) {
@@ -6592,6 +7686,22 @@ function showBookInspectCard(book, slot) {
     } else {
       statusPill.textContent = window.t ? window.t('status_on_shelf') : 'On Shelf';
       statusPill.classList.remove('floor-stack');
+    }
+  }
+
+  const checkoutBox = document.getElementById('inspect-checkout-box');
+  if (checkoutBox) {
+    if (book.checkedOut) {
+      const showCard = state.kohaShowCardPublic !== false || document.body.classList.contains('admin-mode');
+      const nameEl = document.getElementById('inspect-borrower-name');
+      const cardEl = document.getElementById('inspect-borrower-card');
+      const dueEl = document.getElementById('inspect-due-date');
+      if (nameEl) nameEl.textContent = book.borrowerName || 'Koha Member';
+      if (cardEl) cardEl.textContent = showCard ? (book.borrowerCardNumber || 'N/A') : 'Hidden (Admin Only)';
+      if (dueEl) dueEl.textContent = book.dueDate || 'N/A';
+      checkoutBox.style.display = 'block';
+    } else {
+      checkoutBox.style.display = 'none';
     }
   }
 
@@ -6613,7 +7723,9 @@ function showBookInspectCard(book, slot) {
 
   const locEl = document.getElementById('inspect-location');
   const slotPrefix = window.t ? window.t('slot_prefix') : 'Slot';
-  if (slot && slot.isWallShelf) {
+  if (slot && slot.isCheckedOut) {
+    locEl.textContent = 'Koha-യിൽ എടുത്തതിനാൽ ഷെൽഫിൽ നിന്ന് മാറ്റിയിരിക്കുന്നു (Checked Out)';
+  } else if (slot && slot.isWallShelf) {
     const wsLoc = window.t ? window.t('wall_shelf_loc') : 'Right Wall Mounted Shelf';
     const tierLbl = window.t ? window.t('tier_prefix') : 'Tier';
     locEl.textContent = `${wsLoc} • ${tierLbl} ${slot.tier || slot.rack} • ${slotPrefix} ${slot.slotInBay}`;
@@ -6685,20 +7797,32 @@ function openEditLocationModal(bookId) {
     if (!defaultShelf && visibleShelves.length > 0) defaultShelf = visibleShelves[0].name;
     shelfSel.value = defaultShelf;
 
-    const syncBayOptions = () => {
+    const syncBayAndFaceOptions = () => {
       const selShelf = state.shelfMap[shelfSel.value];
       const baySel = document.getElementById('edit-book-bay');
-      if (!baySel) return;
-      const opt2 = baySel.querySelector('option[value="2"]');
-      if (selShelf && selShelf.is_half) {
-        if (opt2) opt2.disabled = true;
-        baySel.value = '1';
-      } else {
-        if (opt2) opt2.disabled = false;
+      if (baySel) {
+        const opt2 = baySel.querySelector('option[value="2"]');
+        if (selShelf && selShelf.is_half) {
+          if (opt2) opt2.disabled = true;
+          baySel.value = '1';
+        } else {
+          if (opt2) opt2.disabled = false;
+        }
+      }
+      const faceSel = document.getElementById('edit-book-face');
+      if (faceSel && selShelf) {
+        const hasFront = Boolean(getShelfFaceCategory(selShelf, 'front'));
+        const hasBack = Boolean(getShelfFaceCategory(selShelf, 'back'));
+        const fOpt = faceSel.querySelector('option[value="front"]');
+        const bOpt = faceSel.querySelector('option[value="back"]');
+        if (fOpt) fOpt.disabled = !hasFront && hasBack;
+        if (bOpt) bOpt.disabled = !hasBack && hasFront;
+        if (faceSel.value === 'front' && !hasFront && hasBack) faceSel.value = 'back';
+        if (faceSel.value === 'back' && !hasBack && hasFront) faceSel.value = 'front';
       }
     };
-    shelfSel.onchange = syncBayOptions;
-    syncBayOptions();
+    shelfSel.onchange = syncBayAndFaceOptions;
+    syncBayAndFaceOptions();
   }
 
   const faceVal = book.customFace || (slot ? slot.face : 'front');
@@ -6788,15 +7912,54 @@ async function onAddBookSubmit(e) {
   const title = document.getElementById('book-title').value.trim();
   const author = document.getElementById('book-author').value.trim();
   const barcode = document.getElementById('book-barcode').value.trim();
-  const category = document.getElementById('book-category').value;
+  let category = document.getElementById('book-category').value;
+  if (category === '__new__') {
+    const newCatNameEl = document.getElementById('book-new-category-name');
+    const newCatName = newCatNameEl ? newCatNameEl.value.trim() : '';
+    if (!newCatName) {
+      alert('ദയവായി പുതിയ കാറ്റഗറിയുടെ പേര് നൽകുക!');
+      return;
+    }
+    const createdCat = ensureCategoryExists(newCatName);
+    if (createdCat.isNewAuto) {
+      delete createdCat.isNewAuto;
+      try {
+        await fetch('/api/categories', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(createdCat)
+        });
+      } catch (err) { /* ignored */ }
+    }
+    category = createdCat.id;
+    renderCategoryPills();
+    populateDrawerCategories();
+    populateCategorySelect();
+    if (newCatNameEl) {
+      newCatNameEl.value = '';
+      newCatNameEl.style.display = 'none';
+    }
+  }
   const color = document.getElementById('book-color').value;
   const year = document.getElementById('book-year').value.trim();
   const description = document.getElementById('book-desc').value.trim();
 
-  const customFace = document.getElementById('book-face') ? document.getElementById('book-face').value : 'auto';
+  const customFaceRaw = document.getElementById('book-face') ? document.getElementById('book-face').value : 'auto';
+  const availFaces = getAvailableFacesForCategory(category);
+  let customFace = customFaceRaw;
+  if (customFace === 'front' && !availFaces.front) customFace = availFaces.back ? 'back' : 'auto';
+  if (customFace === 'back' && !availFaces.back) customFace = availFaces.front ? 'front' : 'auto';
+
   const customRack = document.getElementById('book-rack').value;
   const customBay = document.getElementById('book-bay').value;
   const customSlot = document.getElementById('book-slot').value;
+  const customThicknessEl = document.getElementById('book-thickness');
+  const customThicknessCmEl = document.getElementById('book-thickness-custom-cm');
+  let customThickness = customThicknessEl ? customThicknessEl.value : '0.038';
+  if (customThickness === 'custom' && customThicknessCmEl) {
+    const cm = Math.max(1.5, Math.min(7.0, parseFloat(customThicknessCmEl.value) || 3.8));
+    customThickness = (cm / 100).toFixed(3);
+  }
 
   const newBook = {
     id: `BK-${Date.now().toString().slice(-4)}`,
@@ -6809,10 +7972,17 @@ async function onAddBookSubmit(e) {
     description: description || 'സ്മാർട്ട് ലൈബ്രറിയിൽ പുതിയതായി ചേർത്ത ബുക്ക്.'
   };
 
+  if (customThickness && customThickness !== 'auto') {
+    newBook.thickness = parseFloat(customThickness);
+  }
   if (customFace !== 'auto') newBook.customFace = customFace;
   if (customRack !== 'auto') {
     newBook.customRack = parseInt(customRack, 10);
-    const matchedShelf = (state.shelves || []).find(s => !s.hidden && (getShelfFaceCategory(s, 'front') === category || getShelfFaceCategory(s, 'back') === category));
+    const matchedShelf = (state.shelves || []).find(s => !s.hidden && (
+      customFace !== 'auto'
+        ? getShelfFaceCategory(s, customFace) === category
+        : (getShelfFaceCategory(s, 'front') === category || getShelfFaceCategory(s, 'back') === category)
+    ));
     if (matchedShelf) newBook.customShelf = matchedShelf.name;
   }
   if (customBay !== 'auto') newBook.customBay = parseInt(customBay, 10);
@@ -6857,14 +8027,23 @@ async function onAddBookSubmit(e) {
 
 function renderManageBooksTable() {
   const tbody = document.getElementById('manage-books-tbody');
+  if (!tbody) return;
   const changeLabel = window.t ? window.t('change_btn') : 'Move';
   const slotPrefix = window.t ? window.t('slot_prefix') : 'Slot';
   const confirmDelMsg = window.t ? window.t('confirm_delete') : 'Remove this book?';
 
-  tbody.innerHTML = state.books.map(b => {
+  const meshByBookId = new Map();
+  if (booksGroup && booksGroup.children) {
+    booksGroup.children.forEach(m => {
+      if (m.userData && m.userData.book) meshByBookId.set(m.userData.book.id, m);
+    });
+  }
+
+  const displayBooks = state.books.slice(0, 120);
+  tbody.innerHTML = displayBooks.map(b => {
     const catObj = state.categories.find(c => c.id === b.category);
     const catLabel = getCategoryDisplayName(b.category, true);
-    const mesh = findBookMesh(m => m.userData && m.userData.book && m.userData.book.id === b.id);
+    const mesh = meshByBookId.get(b.id);
     const slot = mesh ? mesh.userData.slot : null;
 
     let locDisplay = '';
@@ -6921,7 +8100,7 @@ function renderManageBooksTable() {
       if (confirm(confirmDelMsg)) {
         try {
           await fetch(`/api/books/${id}`, { method: 'DELETE' });
-        } catch (e) { }
+        } catch (e) { /* ignored */ }
 
         state.books = state.books.filter(b => b.id !== id);
         rebuildAll3DBooks();
@@ -6969,18 +8148,24 @@ function syncShelfTransform3D(shelf) {
   const shelfObj = state.libraryModel.getObjectByName(shelf.name);
   if (!shelfObj) return;
 
+  const sx = shelf._autoScaleX || getLibraryShelfScale();
+  const sy = getLibraryShelfHeightScale();
+  const posX = shelf._autoPosX !== undefined ? shelf._autoPosX : (shelf.three_pos[0] * sx);
+
   if (shelf.is_half) {
-    shelfObj.position.set(shelf.three_pos[0], -0.0575, shelf.three_pos[2] + 0.279);
+    shelfObj.position.set(posX, -0.0575 * sy, shelf.three_pos[2] + 0.279);
   } else {
-    shelfObj.position.set(shelf.three_pos[0], shelf.three_pos[1], shelf.three_pos[2]);
+    shelfObj.position.set(posX, shelf.three_pos[1] * sy, shelf.three_pos[2]);
   }
   shelfObj.visible = !shelf.hidden;
-  shelfObj.scale.set(1, 1, 1);
+  shelfObj.scale.set(sx, sy, 1);
+  shelfObj.updateMatrixWorld(true);
 }
 
 function syncAllShelvesFromState() {
   if (!state.libraryModel || !state.shelves) return;
   state.shelves.forEach(s => syncShelfTransform3D(s));
+  if (renderer && renderer.shadowMap) renderer.shadowMap.needsUpdate = true;
 }
 
 function getHiddenBagShelves() {
@@ -7523,6 +8708,9 @@ function animate() {
     controls.update();
   }
 
+  // Render crisp book titles on spines of nearby books on the shelves
+  updateNearbyBookSpineLabels();
+
   // Gentle breathing arrival sway at entrance idle (stops cleanly when animating, zoomed on plaque, or inside)
   if (camera && controls && document.body.classList.contains('at-entrance') && !isDoorOpen && !state.isDoorAnimating && !state.isInspectingPlaque && !state.isEntranceAnimating) {
     const t = Date.now() * 0.0008;
@@ -7690,7 +8878,7 @@ let studioState = (() => {
         if (parsed[p]) initObj[p] = { ...getDefaultPartSettings(p), ...parsed[p] };
       });
     }
-  } catch (e) { }
+  } catch (e) { /* ignored */ }
   return initObj;
 })();
 
@@ -8416,11 +9604,608 @@ function openMaterialStudioModal() {
 })();
 
 // ==========================================================================
+// Plan B: Koha ILS Integration, Dataset Matcher, Notifications & Live Sync
+// ==========================================================================
+(function initKohaIntegration() {
+  let kohaConfig = { enabled: false, authMode: 'oauth2', showCardNumberPublic: true };
+  let lastBooksHash = '';
+  let lastPendingCount = 0;
+
+  function buildCategoryOptionsHtml() {
+    const known = new Set();
+    const opts = [];
+    (state.categories || []).forEach(cat => {
+      known.add(cat.id);
+      opts.push(`<option value="${cat.id}">${getCategoryDisplayName(cat.id, false)}</option>`);
+    });
+    Object.keys(EXTRA_CATEGORY_NAMES || {}).forEach(eid => {
+      if (!known.has(eid)) opts.push(`<option value="${eid}">${getCategoryDisplayName(eid, false)}</option>`);
+    });
+    return opts.join('');
+  }
+
+  function updateAuthFieldVisibility() {
+    const modeEl = document.getElementById('koha-auth-mode');
+    const oauthEl = document.getElementById('koha-oauth-fields');
+    const basicEl = document.getElementById('koha-basic-fields');
+    const urlEl = document.getElementById('koha-url');
+    if (!modeEl) return;
+    const mode = modeEl.value;
+    if (oauthEl) oauthEl.style.display = mode === 'oauth2' ? 'grid' : 'none';
+    if (basicEl) basicEl.style.display = mode === 'basic' ? 'grid' : 'none';
+    if (urlEl) urlEl.disabled = mode === 'mock';
+  }
+
+  function readFormConfig() {
+    return {
+      enabled: Boolean(document.getElementById('koha-enabled')?.checked),
+      authMode: document.getElementById('koha-auth-mode')?.value || 'oauth2',
+      kohaUrl: (document.getElementById('koha-url')?.value || '').trim(),
+      clientId: (document.getElementById('koha-client-id')?.value || '').trim(),
+      clientSecret: document.getElementById('koha-client-secret')?.value || '',
+      username: (document.getElementById('koha-username')?.value || '').trim(),
+      password: document.getElementById('koha-password')?.value || '',
+      pollIntervalSec: parseInt(document.getElementById('koha-poll-sec')?.value, 10) || 30,
+      showCardNumberPublic: Boolean(document.getElementById('koha-show-card-public')?.checked)
+    };
+  }
+
+  function writeFormConfig(cfg) {
+    kohaConfig = cfg || kohaConfig;
+    state.kohaShowCardPublic = kohaConfig.showCardNumberPublic !== false;
+    if (document.getElementById('koha-enabled')) document.getElementById('koha-enabled').checked = Boolean(cfg.enabled);
+    if (document.getElementById('koha-auth-mode')) document.getElementById('koha-auth-mode').value = cfg.authMode || 'oauth2';
+    if (document.getElementById('koha-url')) document.getElementById('koha-url').value = cfg.kohaUrl || 'http://localhost:8080';
+    if (document.getElementById('koha-client-id')) document.getElementById('koha-client-id').value = cfg.clientId || '';
+    if (document.getElementById('koha-client-secret')) document.getElementById('koha-client-secret').value = cfg.clientSecret || '';
+    if (document.getElementById('koha-username')) document.getElementById('koha-username').value = cfg.username || '';
+    if (document.getElementById('koha-password')) document.getElementById('koha-password').value = cfg.password || '';
+    if (document.getElementById('koha-poll-sec')) document.getElementById('koha-poll-sec').value = cfg.pollIntervalSec || 30;
+    if (document.getElementById('koha-show-card-public')) document.getElementById('koha-show-card-public').checked = cfg.showCardNumberPublic !== false;
+    const tagEl = document.getElementById('drawer-koha-status-tag');
+    if (tagEl) tagEl.textContent = cfg.enabled ? (cfg.authMode === 'mock' ? 'Simulator ON' : 'Live ON') : 'Plan B';
+    const qBtn = document.getElementById('koha-quick-toggle');
+    const qDot = document.getElementById('koha-quick-dot');
+    const qLbl = document.getElementById('koha-quick-label');
+    if (qBtn && qDot && qLbl) {
+      const isOn = Boolean(cfg.enabled);
+      qDot.style.background = isOn ? '#10b981' : '#64748b';
+      qLbl.textContent = isOn ? 'Koha ON' : 'Koha OFF';
+      qBtn.style.borderColor = isOn ? 'rgba(16, 185, 129, 0.5)' : 'rgba(255,255,255,0.14)';
+      qBtn.style.color = isOn ? '#6ee7b7' : '#cbd5e1';
+      qBtn.style.background = isOn ? 'rgba(16, 185, 129, 0.14)' : 'rgba(255,255,255,0.06)';
+    }
+    updateAuthFieldVisibility();
+  }
+
+  async function refreshBooksAndLayoutFromServer() {
+    try {
+      const [booksRes, layoutRes] = await Promise.all([fetch('/api/books'), fetch('/api/layout')]);
+      if (layoutRes.ok) {
+        const layout = await layoutRes.json();
+        if (Array.isArray(layout.categories)) {
+          state.categories = layout.categories;
+          renderCategoryPills();
+          populateCategorySelect();
+          populateDrawerCategories();
+        }
+      }
+      if (booksRes.ok) {
+        const nextBooks = await booksRes.json();
+        const hash = JSON.stringify(nextBooks.map(b => `${b.id}:${b.category}:${b.checkedOut ? 1 : 0}:${b.borrowerCardNumber || ''}`));
+        if (hash !== lastBooksHash) {
+          lastBooksHash = hash;
+          state.books = nextBooks;
+          rebuildAll3DBooks();
+          renderManageBooksTable();
+        }
+      }
+    } catch (e) { /* ignored */ }
+  }
+
+  async function approvePendingBook(pendingId, categoryId) {
+    try {
+      const res = await fetch('/api/koha/approve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pendingId, categoryId })
+      });
+      if (res.ok) {
+        sfx.playSuccess();
+        await refreshBooksAndLayoutFromServer();
+        await refreshKohaStatusAndPending(false);
+        if (categoryId) navigateToCategory(categoryId);
+      }
+    } catch (e) { /* ignored */ }
+  }
+
+  async function dismissPendingBook(pendingId) {
+    try {
+      await fetch('/api/koha/dismiss', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pendingId })
+      });
+      await refreshKohaStatusAndPending(false);
+    } catch (e) { /* ignored */ }
+  }
+
+  function renderPendingItems(pendingList, containerEl, compact = false) {
+    if (!containerEl) return;
+    if (!pendingList || pendingList.length === 0) {
+      containerEl.innerHTML = compact ? '<div style="color:#94a3b8;font-size:0.8rem;">പുതിയ നോട്ടിഫിക്കേഷനുകൾ ഇല്ല.</div>' : 'പുതിയ ബുക്കുകൾ ഒന്നുമില്ല.';
+      return;
+    }
+    const catOpts = buildCategoryOptionsHtml();
+    containerEl.innerHTML = pendingList.map(p => `
+      <div style="padding: 10px; border-radius: 8px; background: rgba(30, 41, 59, 0.75); border: 1px solid rgba(255,255,255,0.1); display: flex; flex-direction: column; gap: 6px;">
+        <div style="display: flex; justify-content: space-between; gap: 8px;">
+          <div>
+            <div style="font-weight: 700; color: #f8fafc; font-size: 0.84rem;">${p.title}</div>
+            <div style="font-size: 0.76rem; color: #cbd5e1;">${p.author} • <code>${p.barcode || 'No Barcode'}</code></div>
+          </div>
+          ${p.checkedOut ? '<span style="font-size:0.7rem;color:#fca5a5;">Issued</span>' : ''}
+        </div>
+        <div style="display: flex; gap: 6px; align-items: center;">
+          <select class="koha-pending-cat-sel" data-pid="${p.pendingId}" style="flex: 1; font-size: 0.76rem; padding: 4px 6px; background: #0f172a; color: #f1f5f9; border: 1px solid rgba(255,255,255,0.2); border-radius: 6px;">
+            ${catOpts}
+          </select>
+          <button type="button" class="btn primary small-btn koha-approve-btn" data-pid="${p.pendingId}" style="padding: 4px 10px; font-size: 0.75rem;">Add</button>
+          <button type="button" class="btn secondary small-btn koha-dismiss-btn" data-pid="${p.pendingId}" style="padding: 4px 8px; font-size: 0.75rem; color: #fca5a5;">✕</button>
+        </div>
+      </div>
+    `).join('');
+
+    containerEl.querySelectorAll('.koha-approve-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const pid = btn.dataset.pid;
+        const sel = containerEl.querySelector(`.koha-pending-cat-sel[data-pid="${pid}"]`);
+        approvePendingBook(pid, sel ? sel.value : 'novels');
+      });
+    });
+    containerEl.querySelectorAll('.koha-dismiss-btn').forEach(btn => {
+      btn.addEventListener('click', () => dismissPendingBook(btn.dataset.pid));
+    });
+  }
+
+  async function refreshStagedSummary() {
+    try {
+      const res = await fetch('/api/koha/staged');
+      if (!res.ok) return;
+      const st = await res.json();
+      const infoEl = document.getElementById('koha-staged-info');
+      const vBtn = document.getElementById('koha-verify-staged-btn');
+      if (infoEl) {
+        if (st.count > 0) {
+          infoEl.textContent = `📦 Staged Dataset: ${st.count} books (${st.categoriesCount} categories) — Koha Verify ആകുന്നതുവരെ ഷെൽഫിൽ വരില്ല`;
+        } else {
+          infoEl.textContent = '📦 Staged Dataset: 0 books';
+        }
+      }
+      if (vBtn) vBtn.disabled = !st.count;
+    } catch (e) { /* ignored */ }
+  }
+
+  let _cachedNotifPending = [];
+  let _cachedNotifOverdue = [];
+
+  function renderOverdueItems(overdueList, containerEl, limit = 20) {
+    if (!containerEl) return;
+    if (!overdueList || overdueList.length === 0) {
+      containerEl.innerHTML = '';
+      return;
+    }
+    const showCard = state.kohaShowCardPublic !== false || document.body.classList.contains('admin-mode');
+    const slice = overdueList.slice(0, limit);
+    const remaining = Math.max(0, overdueList.length - limit);
+    containerEl.innerHTML = `
+      <div style="font-size:0.78rem; font-weight:700; color:#dc2626; margin-bottom:6px;">
+        ⏰ റിന്യൂ / തിരികെ നൽകേണ്ട സമയം കഴിഞ്ഞവ (${overdueList.length})
+      </div>
+      ${slice.map(o => `
+        <div class="koha-overdue-card">
+          <div style="display:flex; justify-content:space-between; gap:6px; align-items:center;">
+            <strong style="font-size:0.82rem; color:var(--ed-ink);">${o.title}</strong>
+            <span class="koha-overdue-badge">${o.daysOverdue}d overdue</span>
+          </div>
+          <div style="font-size:0.74rem; color:var(--ed-muted); margin-top:3px;">
+            Barcode: <code>${o.barcode}</code> • Due: <strong style="color:var(--ed-ochre);">${o.dueDate}</strong>
+          </div>
+          <div style="font-size:0.75rem; color:var(--ed-ink); margin-top:3px;">
+            👤 ${o.borrowerName}${showCard ? ` • 🪪 Card: <b>${o.borrowerCardNumber}</b>` : ''}
+          </div>
+        </div>
+      `).join('')}
+      ${remaining > 0 ? `
+        <div style="display:flex; gap:6px; margin-top:6px;">
+          <button type="button" class="koha-overdue-more-btn" style="flex:1; padding:7px 10px; border-radius:8px; border:1px solid rgba(220,38,38,0.35); background:rgba(220,38,38,0.12); color:#dc2626; font-size:0.75rem; font-weight:700; cursor:pointer;">
+            See More (+${Math.min(20, remaining)} of ${remaining})
+          </button>
+          <button type="button" class="koha-overdue-all-btn" style="padding:7px 10px; border-radius:8px; border:1px solid var(--ed-border); background:var(--ed-card); color:var(--ed-ink); font-size:0.75rem; font-weight:600; cursor:pointer;">
+            Show All (${overdueList.length})
+          </button>
+        </div>
+      ` : ''}
+    `;
+
+    const moreBtn = containerEl.querySelector('.koha-overdue-more-btn');
+    if (moreBtn) {
+      moreBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        renderOverdueItems(overdueList, containerEl, limit + 20);
+      });
+    }
+    const allBtn = containerEl.querySelector('.koha-overdue-all-btn');
+    if (allBtn) {
+      allBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        renderOverdueItems(overdueList, containerEl, overdueList.length);
+      });
+    }
+  }
+
+  function renderKohaNotifFiltered() {
+    const searchEl = document.getElementById('koha-notif-search');
+    const q = (searchEl ? searchEl.value : '').trim().toLowerCase();
+    const matchFn = (item) => {
+      if (!q) return true;
+      const t = String(item.title || '').toLowerCase();
+      const bc = String(item.barcode || '').toLowerCase();
+      const bn = String(item.borrowerName || '').toLowerCase();
+      const cn = String(item.borrowerCardNumber || '').toLowerCase();
+      return t.includes(q) || bc.includes(q) || bn.includes(q) || cn.includes(q);
+    };
+    const filteredPending = _cachedNotifPending.filter(matchFn);
+    const filteredOverdue = _cachedNotifOverdue.filter(matchFn);
+    renderPendingItems(filteredPending, document.getElementById('koha-notif-items'), true);
+    renderOverdueItems(filteredOverdue, document.getElementById('koha-notif-overdue-section'), q ? 50 : 12);
+    if (q && filteredPending.length === 0 && filteredOverdue.length === 0) {
+      const ov = document.getElementById('koha-notif-overdue-section');
+      if (ov) ov.innerHTML = `<div style="padding:14px; text-align:center; font-size:0.8rem; color:var(--ed-muted);">"${q}" എന്നതിൽ ഫലങ്ങളൊന്നുമില്ല.</div>`;
+    }
+  }
+
+  const kohaNotifSearchEl = document.getElementById('koha-notif-search');
+  if (kohaNotifSearchEl) {
+    kohaNotifSearchEl.addEventListener('input', () => renderKohaNotifFiltered());
+  }
+
+  async function refreshKohaStatusAndPending(autoShowPopup = true) {
+    try {
+      await refreshStagedSummary();
+      const [statusRes, pendingRes, overdueRes] = await Promise.all([
+        fetch('/api/koha/status'),
+        fetch('/api/koha/pending'),
+        fetch('/api/koha/overdue')
+      ]);
+      if (statusRes.ok) {
+        const st = await statusRes.json();
+        const stEl = document.getElementById('koha-status-text');
+        if (stEl) {
+          stEl.textContent = st.lastSyncAt ? `${st.message} (${st.lastSyncAt})` : st.message;
+          stEl.style.color = st.ok ? '#34d399' : '#f87171';
+        }
+      }
+      const pending = pendingRes.ok ? await pendingRes.json() : [];
+      const overdue = overdueRes.ok ? await overdueRes.json() : [];
+      _cachedNotifPending = Array.isArray(pending) ? pending : [];
+      _cachedNotifOverdue = Array.isArray(overdue) ? overdue : [];
+      const pCount = _cachedNotifPending.length;
+      const oCount = _cachedNotifOverdue.length;
+      const totalAlerts = pCount + oCount;
+
+      const badge = document.getElementById('koha-notif-badge');
+      const countEl = document.getElementById('koha-pending-count');
+      const overdueCountEl = document.getElementById('koha-overdue-count');
+      if (badge) {
+        badge.textContent = String(totalAlerts);
+        badge.style.display = totalAlerts > 0 ? 'inline-block' : 'none';
+      }
+      if (countEl) countEl.textContent = String(pCount);
+      if (overdueCountEl) overdueCountEl.textContent = String(oCount);
+
+      renderPendingItems(_cachedNotifPending, document.getElementById('koha-pending-list'), false);
+      renderOverdueItems(_cachedNotifOverdue, document.getElementById('koha-overdue-list'), 50);
+      renderKohaNotifFiltered();
+
+      if (autoShowPopup && pCount > lastPendingCount && pCount > 0) {
+        const popup = document.getElementById('koha-notif-popup');
+        if (popup) popup.style.display = 'block';
+      }
+      lastPendingCount = pCount;
+    } catch (e) { /* ignored */ }
+  }
+
+  async function loadKohaConfig() {
+    try {
+      const res = await fetch('/api/koha/config');
+      if (res.ok) {
+        const cfg = await res.json();
+        writeFormConfig(cfg);
+      }
+    } catch (e) { /* ignored */ }
+    await refreshKohaStatusAndPending(false);
+  }
+
+  async function openKohaModal() {
+    await loadKohaConfig();
+    const modal = document.getElementById('koha-modal');
+    if (modal) modal.style.display = 'flex';
+    if (window.lucide && window.lucide.createIcons) lucide.createIcons();
+  }
+
+  const drawerKohaBtn = document.getElementById('drawer-koha-btn');
+  if (drawerKohaBtn) {
+    drawerKohaBtn.addEventListener('click', () => {
+      if (typeof window.closeDrawer === 'function') window.closeDrawer();
+      openKohaModal();
+    });
+  }
+
+  const quickToggleBtn = document.getElementById('koha-quick-toggle');
+  if (quickToggleBtn) {
+    quickToggleBtn.addEventListener('click', async () => {
+      sfx.playClick();
+      const nextEnabled = !kohaConfig.enabled;
+      const qLbl = document.getElementById('koha-quick-label');
+      if (qLbl) qLbl.textContent = nextEnabled ? 'Connecting...' : 'Koha OFF';
+      try {
+        const res = await fetch('/api/koha/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: nextEnabled })
+        });
+        if (res.ok) {
+          const data = await res.json();
+          writeFormConfig(data.config || { ...kohaConfig, enabled: nextEnabled });
+        }
+        if (nextEnabled) {
+          await fetch('/api/koha/sync', { method: 'POST', body: '{}' });
+          await refreshBooksAndLayoutFromServer();
+          await refreshKohaStatusAndPending(true);
+          sfx.playSuccess();
+        }
+      } catch (e) {
+        writeFormConfig(kohaConfig);
+      }
+    });
+  }
+
+  const notifBtn = document.getElementById('koha-notif-btn');
+  if (notifBtn) {
+    notifBtn.addEventListener('click', () => {
+      sfx.playClick();
+      const popup = document.getElementById('koha-notif-popup');
+      if (popup) {
+        const willOpen = popup.style.display === 'none' || !popup.style.display;
+        popup.style.display = willOpen ? 'block' : 'none';
+        if (willOpen) {
+          refreshKohaStatusAndPending(false);
+        }
+      }
+    });
+  }
+
+  const closeNotifBtn = document.getElementById('close-koha-notif-btn');
+  if (closeNotifBtn) {
+    closeNotifBtn.addEventListener('click', () => {
+      const popup = document.getElementById('koha-notif-popup');
+      if (popup) popup.style.display = 'none';
+    });
+  }
+
+  const closeKohaModalBtn = document.getElementById('close-koha-modal-btn');
+  if (closeKohaModalBtn) {
+    closeKohaModalBtn.addEventListener('click', () => {
+      const modal = document.getElementById('koha-modal');
+      if (modal) modal.style.display = 'none';
+    });
+  }
+
+  const modeSel = document.getElementById('koha-auth-mode');
+  if (modeSel) modeSel.addEventListener('change', updateAuthFieldVisibility);
+
+  const saveCfgBtn = document.getElementById('koha-save-config-btn');
+  if (saveCfgBtn) {
+    saveCfgBtn.addEventListener('click', async () => {
+      const cfg = readFormConfig();
+      const res = await fetch('/api/koha/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(cfg)
+      });
+      if (res.ok) {
+        const data = await res.json();
+        writeFormConfig(data.config || cfg);
+        sfx.playSuccess();
+        const stEl = document.getElementById('koha-status-text');
+        if (stEl) {
+          stEl.textContent = 'Configuration saved!';
+          stEl.style.color = '#34d399';
+        }
+      }
+    });
+  }
+
+  const testBtn = document.getElementById('koha-test-btn');
+  if (testBtn) {
+    testBtn.addEventListener('click', async () => {
+      const cfg = readFormConfig();
+      const stEl = document.getElementById('koha-status-text');
+      if (stEl) { stEl.textContent = 'Testing Koha connection...'; stEl.style.color = '#38bdf8'; }
+      const res = await fetch('/api/koha/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(cfg)
+      });
+      const data = await res.json();
+      if (stEl) {
+        stEl.textContent = data.message || (data.ok ? 'Connected!' : 'Connection failed');
+        stEl.style.color = data.ok ? '#34d399' : '#f87171';
+      }
+    });
+  }
+
+  const syncNowBtn = document.getElementById('koha-sync-now-btn');
+  if (syncNowBtn) {
+    syncNowBtn.addEventListener('click', async () => {
+      const cfg = readFormConfig();
+      await fetch('/api/koha/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(cfg)
+      });
+      const res = await fetch('/api/koha/sync', { method: 'POST', body: '{}' });
+      if (res.ok) sfx.playSuccess();
+      await refreshBooksAndLayoutFromServer();
+      await refreshKohaStatusAndPending(true);
+    });
+  }
+
+  const dsFileInput = document.getElementById('koha-dataset-file');
+  if (dsFileInput) {
+    dsFileInput.addEventListener('change', (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        const ta = document.getElementById('koha-dataset-input');
+        if (ta) ta.value = ev.target.result;
+      };
+      reader.readAsText(file);
+    });
+  }
+
+  async function runDatasetMatch(datasetText, stageOnly = false) {
+    const cfg = readFormConfig();
+    await fetch('/api/koha/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(cfg)
+    });
+    const resEl = document.getElementById('koha-match-result');
+    const res = await fetch('/api/koha/match-dataset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dataset: datasetText, stageOnly })
+    });
+    const data = await res.json();
+    if (data.ok) {
+      sfx.playSuccess();
+      if (stageOnly) {
+        if (resEl) {
+          resEl.style.color = '#38bdf8';
+          resEl.textContent = `Staged ${data.stagedCount} books (Koha verify ആകുന്നതുവരെ ഷെൽഫിൽ വരില്ല)`;
+        }
+        await refreshStagedSummary();
+      } else {
+        if (resEl) {
+          resEl.style.color = '#34d399';
+          resEl.textContent = `Verified & Matched ${data.matchedCount}/${data.totalDatasetRows} (Added: ${data.addedCount}, Updated: ${data.updatedCount})`;
+        }
+        await refreshBooksAndLayoutFromServer();
+        await refreshKohaStatusAndPending(true);
+      }
+    } else if (resEl) {
+      resEl.textContent = `Error: ${data.error || 'Match failed'}`;
+      resEl.style.color = '#f87171';
+    }
+  }
+
+  const stageOnlyBtn = document.getElementById('koha-stage-only-btn');
+  if (stageOnlyBtn) {
+    stageOnlyBtn.addEventListener('click', () => {
+      const dataset = document.getElementById('koha-dataset-input')?.value || '';
+      runDatasetMatch(dataset, true);
+    });
+  }
+
+  const verifyStagedBtn = document.getElementById('koha-verify-staged-btn');
+  if (verifyStagedBtn) {
+    verifyStagedBtn.addEventListener('click', () => {
+      runDatasetMatch('', false);
+    });
+  }
+
+  const matchBtn = document.getElementById('koha-match-btn');
+  if (matchBtn) {
+    matchBtn.addEventListener('click', () => {
+      const dataset = document.getElementById('koha-dataset-input')?.value || '';
+      runDatasetMatch(dataset, false);
+    });
+  }
+
+  const mockAddBtn = document.getElementById('mock-add-btn');
+  if (mockAddBtn) {
+    mockAddBtn.addEventListener('click', async () => {
+      const title = document.getElementById('mock-add-title')?.value.trim();
+      const author = document.getElementById('mock-add-author')?.value.trim();
+      const barcode = document.getElementById('mock-add-barcode')?.value.trim();
+      if (!title || !barcode) return;
+      await fetch('/api/koha/mock/add', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title, author: author || 'Unknown', barcode })
+      });
+      sfx.playSuccess();
+      await refreshBooksAndLayoutFromServer();
+      await refreshKohaStatusAndPending(true);
+    });
+  }
+
+  const mockCheckoutBtn = document.getElementById('mock-checkout-btn');
+  if (mockCheckoutBtn) {
+    mockCheckoutBtn.addEventListener('click', async () => {
+      const barcode = document.getElementById('mock-co-barcode')?.value.trim();
+      const patronName = document.getElementById('mock-co-name')?.value.trim();
+      const cardNumber = document.getElementById('mock-co-card')?.value.trim();
+      if (!barcode) return;
+      const res = await fetch('/api/koha/mock/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ barcode, patronName, cardNumber })
+      });
+      if (res.ok) {
+        sfx.playSuccess();
+        await refreshBooksAndLayoutFromServer();
+        await refreshKohaStatusAndPending(false);
+      }
+    });
+  }
+
+  const mockCheckinBtn = document.getElementById('mock-checkin-btn');
+  if (mockCheckinBtn) {
+    mockCheckinBtn.addEventListener('click', async () => {
+      const barcode = document.getElementById('mock-co-barcode')?.value.trim();
+      if (!barcode) return;
+      const res = await fetch('/api/koha/mock/checkin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ barcode })
+      });
+      if (res.ok) {
+        sfx.playSuccess();
+        await refreshBooksAndLayoutFromServer();
+        await refreshKohaStatusAndPending(false);
+      }
+    });
+  }
+
+  loadKohaConfig();
+  setInterval(async () => {
+    if (kohaConfig && kohaConfig.enabled) {
+      await refreshBooksAndLayoutFromServer();
+      await refreshKohaStatusAndPending(true);
+    }
+  }, 15000);
+})();
+
+// ==========================================================================
 // Start application safely regardless of when script is parsed
 function startApplication() {
   init();
   if (window.lucide && window.lucide.createIcons) {
-    try { lucide.createIcons(); } catch (e) { }
+    try { lucide.createIcons(); } catch (e) { /* ignored */ }
   }
 }
 

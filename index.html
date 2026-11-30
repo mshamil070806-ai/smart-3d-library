@@ -8,9 +8,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link
-    href="https://fonts.googleapis.com/css2?family=Amiri:wght@700&family=Manrope:wght@400;500;600;700;800&family=Noto+Sans+Arabic:wght@500;600;700;800&family=Noto+Sans+Malayalam:wght@400;500;600;700&family=Playfair+Display:wght@500;600;700&display=swap"
+    href="https://fonts.googleapis.com/css2?family=Amiri:wght@700&family=Gayathri:wght@400;700&family=Manjari:wght@400;700&family=Manrope:wght@400;500;600;700;800&family=Noto+Sans+Arabic:wght@500;600;700;800&family=Noto+Sans+Malayalam:wght@400;500;600;700&family=Noto+Serif+Malayalam:wght@500;700&family=Playfair+Display:wght@500;600;700&family=Red+Hat+Mono:wght@500;600;700&display=swap"
     rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=4.4">
+  <link rel="stylesheet" href="styles.css?v=5.0">
 
   <script>
     // Client error logging to backend server
@@ -123,7 +123,7 @@
     </button>
   </div>
 
-  <!-- Sleek Editorial Top Bar (Visible ONLY inside the library — zero search bar clutter) -->
+  <!-- Sleek Editorial Top Bar (with Search Bar restored) -->
   <header class="top-bar">
     <div class="brand">
       <div class="brand-icon" aria-hidden="true">
@@ -139,13 +139,35 @@
       </div>
     </div>
 
-    <div class="top-bar-right">
-      <!-- Compact EN / ML Switcher Pill -->
-      <div class="header-lang-pill" id="lang-switch-container" role="group" aria-label="Language switch">
-        <button class="lang-btn" id="lang-en-btn" type="button">EN</button>
-        <span class="lang-sep">/</span>
-        <button class="lang-btn active" id="lang-ml-btn" type="button">ML</button>
+    <!-- Restored Live Book Search Bar -->
+    <div class="search-section">
+      <div class="search-input-wrapper">
+        <i data-lucide="search" class="search-icon"></i>
+        <input type="text" id="search-input" data-i18n-placeholder="search_placeholder" placeholder="ബുക്ക്, ഓതർ, ബാർകോഡ് തിരയുക..." autocomplete="off" />
+        <button id="clear-search-btn" class="clear-btn" type="button" style="display: none;" title="Clear">
+          <i data-lucide="x"></i>
+        </button>
       </div>
+      <div id="search-dropdown" class="search-dropdown" style="display: none;">
+        <div class="dropdown-header">
+          <span id="results-count">0 books found</span>
+        </div>
+        <div id="search-results-list" class="results-list"></div>
+      </div>
+    </div>
+
+    <div class="top-bar-right">
+      <!-- Compact Koha Live ON/OFF Switch -->
+      <button id="koha-quick-toggle" type="button" title="Koha Live Connection ON/OFF" style="display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 10px; border-radius: 9px; border: 1px solid rgba(255,255,255,0.14); background: rgba(255,255,255,0.06); color: #cbd5e1; font-size: 0.76rem; font-weight: 700; cursor: pointer;">
+        <span id="koha-quick-dot" style="width: 8px; height: 8px; border-radius: 50%; background: #64748b;"></span>
+        <span id="koha-quick-label">Koha OFF</span>
+      </button>
+
+      <!-- Koha New Book Notification Bell -->
+      <button id="koha-notif-btn" class="menu-toggle-btn" type="button" title="Koha Notifications & Sync" style="position: relative;">
+        <i data-lucide="bell"></i>
+        <span id="koha-notif-badge" style="display: none; position: absolute; top: -4px; right: -4px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 999px; background: #ef4444; color: #fff; font-size: 0.68rem; font-weight: 800; line-height: 17px; text-align: center;">0</span>
+      </button>
 
       <!-- Quick Return Outside to C.H. Memorial Entrance -->
       <button id="header-exit-btn" class="header-exit-btn" type="button" data-i18n-title="header_exit_title" title="പുറത്തേക്ക് (Entrance)">
@@ -160,17 +182,17 @@
     </div>
   </header>
 
-  <!-- 3-Line Hamburger Slide-Out Drawer & Backdrop -->
+  <!-- 3-Line Hamburger Slide-Out Drawer & Backdrop (Editorial Paper/Night Design) -->
   <div id="menu-drawer-backdrop" class="menu-drawer-backdrop"></div>
   <aside id="menu-drawer" class="menu-drawer">
     <div class="drawer-header">
       <div class="drawer-title-wrap">
         <div class="drawer-icon">
-          <i data-lucide="menu"></i>
+          <i data-lucide="book-open"></i>
         </div>
         <div>
-          <h2 data-i18n="drawer_title">മെനു & സെറ്റിംഗ്സ്</h2>
-          <span class="subtext" data-i18n="drawer_subtitle">3D ലൈബ്രറി നിയന്ത്രണങ്ങൾ</span>
+          <h2 data-i18n="drawer_title">മെനു &amp; സെറ്റിംഗ്സ്</h2>
+          <span class="subtext" data-i18n="drawer_subtitle">സി.എച്ച്. മെമ്മോറിയൽ ലൈബ്രറി</span>
         </div>
       </div>
       <button id="close-drawer-btn" class="drawer-close-btn" data-i18n-title="close" title="അടയ്ക്കുക">
@@ -179,8 +201,8 @@
     </div>
 
     <div class="drawer-body">
-      <!-- Section: Language Selector -->
-      <div class="drawer-section">
+      <!-- Section 1: Language Selector -->
+      <section class="drawer-section">
         <h4 class="drawer-section-title">
           <i data-lucide="globe"></i>
           <span data-i18n="lang_section_title">ഭാഷ തിരഞ്ഞെടുക്കുക (Language)</span>
@@ -194,104 +216,180 @@
             <option value="ta">தமிழ் (Tamil)</option>
           </select>
         </div>
-      </div>
+      </section>
 
-      <!-- Section: Navigation & Camera -->
-      <div class="drawer-section">
+      <!-- Section 2: Display Settings (Theme & Font) -->
+      <section class="drawer-section">
+        <h4 class="drawer-section-title">
+          <i data-lucide="sliders-horizontal"></i>
+          <span>ഡിസ്പ്ലേ സെറ്റിംഗ്സ്</span>
+        </h4>
+        <div class="ed-card-group">
+          <div class="ed-row">
+            <div class="ed-row-left">
+              <div class="ed-row-icon ochre"><i data-lucide="sun-moon"></i></div>
+              <span class="ed-row-label">തീം (Theme)</span>
+            </div>
+            <div class="ed-segmented" role="group" aria-label="തീം തിരഞ്ഞെടുക്കുക">
+              <button id="theme-light-btn" type="button" class="ed-seg-btn active" aria-pressed="true">
+                <i data-lucide="sun"></i>
+                <span>പേപ്പർ</span>
+              </button>
+              <button id="theme-dark-btn" type="button" class="ed-seg-btn" aria-pressed="false">
+                <i data-lucide="moon"></i>
+                <span>നൈറ്റ്</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="ed-row">
+            <div class="ed-row-left">
+              <div class="ed-row-icon forest"><i data-lucide="type"></i></div>
+              <label for="font-family-select" class="ed-row-label">ഫോണ്ട് (Font)</label>
+            </div>
+            <select id="font-family-select" class="ed-inline-select" aria-label="ഫോണ്ട് തിരഞ്ഞെടുക്കുക">
+              <option value="Noto Sans Malayalam" selected>Noto Sans Malayalam</option>
+              <option value="Noto Serif Malayalam">Noto Serif Malayalam</option>
+              <option value="Manjari">Manjari (മഞ്ജരി)</option>
+              <option value="Gayathri">Gayathri (ഗായത്രി)</option>
+            </select>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 3: Navigation & Camera -->
+      <section class="drawer-section">
         <h4 class="drawer-section-title">
           <i data-lucide="compass"></i>
-          <span data-i18n="nav_section_title">നാവിഗേഷൻ & ക്യാമറ</span>
+          <span data-i18n="nav_section_title">നാവിഗേഷൻ &amp; ക്യാമറ</span>
         </h4>
-        <div class="drawer-menu-list">
-          <button id="drawer-door-btn" class="drawer-item-btn">
-            <div class="item-left">
-              <i data-lucide="door-open"></i>
-              <span data-i18n="door_toggle">വാതിൽ തുറക്കുക / അടയ്ക്കുക</span>
+        <div class="ed-card-group">
+          <div class="ed-row">
+            <div class="ed-row-left">
+              <div class="ed-row-icon ochre"><i data-lucide="door-open"></i></div>
+              <span class="ed-row-label" data-i18n="door_toggle">വാതിൽ തുറക്കുക / അടയ്ക്കുക</span>
             </div>
-            <span class="item-tag" id="drawer-door-status">തുറക്കുക</span>
-          </button>
+            <button id="drawer-door-btn" type="button" class="ed-pill-btn">
+              <span id="drawer-door-status">തുറക്കുക</span>
+            </button>
+          </div>
 
-          <button id="drawer-camera-mode-btn" class="drawer-item-btn">
-            <div class="item-left">
-              <i data-lucide="footprints"></i>
-              <span data-i18n="cam_path_mode">ക്യാമറ പാത്ത് മോഡ്</span>
+          <div class="ed-row">
+            <div class="ed-row-left">
+              <div class="ed-row-icon forest"><i data-lucide="footprints"></i></div>
+              <span class="ed-row-label" data-i18n="cam_path_mode">ക്യാമറ പാത്ത് മോഡ്</span>
             </div>
-            <span class="item-tag active" id="drawer-camera-mode-status">സിസ്റ്റമാറ്റിക്</span>
-          </button>
+            <button id="drawer-camera-mode-btn" type="button" class="ed-pill-btn primary">
+              <span id="drawer-camera-mode-status">സിസ്റ്റമാറ്റിക്</span>
+            </button>
+          </div>
 
-          <button id="drawer-overview-btn" class="drawer-item-btn">
-            <div class="item-left">
-              <i data-lucide="eye"></i>
-              <span data-i18n="overview_btn">മുകളിൽ നിന്നുള്ള വ്യൂ (Overview)</span>
+          <div class="ed-row">
+            <div class="ed-row-left">
+              <div class="ed-row-icon muted"><i data-lucide="eye"></i></div>
+              <span class="ed-row-label" data-i18n="overview_btn">മുകളിൽ നിന്നുള്ള വ്യൂ (Overview)</span>
             </div>
-            <span class="item-shortcut">Top-Down</span>
-          </button>
+            <button id="drawer-overview-btn" type="button" class="ed-pill-btn mono">
+              <span>Top-Down</span>
+            </button>
+          </div>
         </div>
-      </div>
+      </section>
 
-      <!-- Section: Library Management -->
-      <div class="drawer-section">
+      <!-- Section 4: Library Management -->
+      <section class="drawer-section">
         <h4 class="drawer-section-title">
           <i data-lucide="database"></i>
           <span data-i18n="mgmt_section_title">ലൈബ്രറി മാനേജ്‌മെന്റ്</span>
         </h4>
-        <div class="drawer-menu-list">
-          <button id="drawer-miniature-btn" class="drawer-item-btn highlight-item">
-            <div class="item-left">
-              <i data-lucide="map"></i>
-              <span data-i18n="miniature_btn">മിനിയേച്ചർ ലൈബ്രറി & ഷെൽഫ് ബാഗ്</span>
+
+        <div class="ed-mgmt-stack">
+          <!-- Featured Forest Card: Miniature Library & Shelf Bag -->
+          <button id="drawer-miniature-btn" type="button" class="ed-featured-forest">
+            <div class="ed-feat-left">
+              <div class="ed-feat-icon"><i data-lucide="map"></i></div>
+              <div class="ed-feat-text">
+                <strong data-i18n="miniature_btn">മിനിയേച്ചർ ലൈബ്രറി &amp; ഷെൽഫ് ബാഗ്</strong>
+                <span>3D ലേഔട്ട് &amp; ക്വിക്ക് അസസ്</span>
+              </div>
             </div>
-            <span class="item-badge-sparkle" id="drawer-bag-count">0 ബാഗിൽ</span>
+            <span class="ed-feat-badge" id="drawer-bag-count">0 ബാഗിൽ</span>
           </button>
 
-          <button id="drawer-terminal-btn" class="drawer-item-btn">
-            <div class="item-left">
-              <i data-lucide="terminal"></i>
-              <span data-i18n="terminal_btn">ഡാറ്റാ ടെർമിനൽ (SQL / Data)</span>
+          <!-- Koha ILS Card -->
+          <button id="drawer-koha-btn" type="button" class="ed-featured-row">
+            <div class="ed-feat-left">
+              <div class="ed-row-icon forest"><i data-lucide="link-2"></i></div>
+              <div class="ed-feat-text">
+                <strong>Koha ILS കണക്ഷൻ &amp; Sync</strong>
+                <span>ലൈവ് ബുക്ക് ഇഷ്യൂ &amp; സ്റ്റാറ്റസ്</span>
+              </div>
             </div>
+            <span class="ed-soft-badge forest" id="drawer-koha-status-tag">Live</span>
           </button>
 
-          <button id="drawer-add-book-btn" class="drawer-item-btn">
-            <div class="item-left">
-              <i data-lucide="plus-circle"></i>
+          <!-- 2x2 Quick Tools Grid -->
+          <div class="ed-tools-grid">
+            <button id="drawer-add-book-btn" type="button" class="ed-tool-tile">
+              <i data-lucide="plus-circle" class="ochre"></i>
               <span data-i18n="add_book_btn">പുതിയ ബുക്ക് ചേർക്കുക</span>
-            </div>
-          </button>
+            </button>
 
-          <button id="drawer-shelves-btn" class="drawer-item-btn">
-            <div class="item-left">
-              <i data-lucide="layers"></i>
+            <button id="drawer-shelves-btn" type="button" class="ed-tool-tile">
+              <i data-lucide="layers" class="forest"></i>
               <span data-i18n="shelves_cat_btn">ഷെൽഫുകളും കാറ്റഗറികളും</span>
-            </div>
-          </button>
+            </button>
 
-          <button id="drawer-room-btn" class="drawer-item-btn">
-            <div class="item-left">
-              <i data-lucide="maximize-2"></i>
-              <span data-i18n="room_dims_btn">റൂം അളവുകൾ (നീളം, വീതി, ഉയരം)</span>
-            </div>
-          </button>
+            <button id="drawer-terminal-btn" type="button" class="ed-tool-tile">
+              <i data-lucide="terminal" class="ochre"></i>
+              <div class="ed-tile-stack">
+                <span data-i18n="terminal_btn">ഡാറ്റാ ടെർമിനൽ</span>
+                <small>SQL / Data</small>
+              </div>
+            </button>
 
-          <button id="drawer-appearance-btn" class="drawer-item-btn highlight-item">
-            <div class="item-left">
-              <i data-lucide="palette"></i>
-              <span data-i18n="appearance_btn">കളർ ഗ്രേഡിംഗ് & ടെക്സ്ചർ (Shelf / Floor / Ceiling)</span>
+            <button id="drawer-room-btn" type="button" class="ed-tool-tile">
+              <i data-lucide="maximize-2" class="forest"></i>
+              <div class="ed-tile-stack">
+                <span data-i18n="room_dims_btn">റൂം അളവുകൾ</span>
+                <small>നീളം, വീതി, ഉയരം</small>
+              </div>
+            </button>
+          </div>
+
+          <!-- Featured Row: Color Grading & Texture Studio -->
+          <button id="drawer-appearance-btn" type="button" class="ed-featured-row">
+            <div class="ed-feat-left">
+              <div class="ed-row-icon ochre"><i data-lucide="palette"></i></div>
+              <div class="ed-feat-text">
+                <strong data-i18n="appearance_btn">കളർ ഗ്രേഡിംഗ് &amp; ടെക്സ്ചർ</strong>
+                <span>Shelf / Floor / Ceiling</span>
+              </div>
             </div>
-            <span class="item-tag" data-i18n="studio_tag">സ്റ്റുഡിയോ</span>
+            <span class="ed-soft-badge ochre" data-i18n="studio_tag">സ്റ്റുഡിയോ</span>
           </button>
         </div>
-      </div>
+      </section>
 
-      <!-- Section: Categories Filter -->
-      <div class="drawer-section">
-        <h4 class="drawer-section-title">
-          <i data-lucide="bookmark"></i>
-          <span data-i18n="jump_cat_title">കാറ്റഗറികളിലേക്ക് പോകുക</span>
-        </h4>
+      <!-- Section 5: Go to Categories -->
+      <section class="drawer-section">
+        <div class="ed-cat-header">
+          <h4 class="drawer-section-title" style="margin-bottom: 0;">
+            <i data-lucide="bookmark"></i>
+            <span data-i18n="jump_cat_title">കാറ്റഗറികളിലേക്ക് പോകുക</span>
+          </h4>
+          <span id="drawer-cat-count" class="ed-count-pill">0</span>
+        </div>
+
+        <div class="ed-search-wrap">
+          <i data-lucide="search"></i>
+          <input id="drawer-category-search" type="search" placeholder="കാറ്റഗറി തിരയുക..." aria-label="കാറ്റഗറി തിരയുക" />
+        </div>
+
         <div id="drawer-categories-list" class="drawer-categories-grid">
           <!-- Populated by JS -->
         </div>
-      </div>
+      </section>
     </div>
   </aside>
 
@@ -351,6 +449,21 @@
       <div class="location-text-wrap">
         <span class="location-label" data-i18n="book_location_label">കൃത്യമായ സ്ഥാനം</span>
         <span class="location-val" id="inspect-location">Row 1 • Shelf 2 • Rack 3</span>
+      </div>
+    </div>
+
+    <div id="inspect-checkout-box" style="display: none; margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.35);">
+      <div style="font-size: 0.74rem; font-weight: 700; color: #fca5a5; text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 4px;">
+        📤 Koha-യിൽ എടുത്ത വിവരം (Checked Out)
+      </div>
+      <div style="font-size: 0.86rem; color: #f8fafc; font-weight: 600;">
+        👤 പേര്: <span id="inspect-borrower-name">-</span>
+      </div>
+      <div style="font-size: 0.84rem; color: #38bdf8; font-weight: 700; margin-top: 2px;">
+        🪪 കാർഡ് നമ്പർ: <span id="inspect-borrower-card">-</span>
+      </div>
+      <div style="font-size: 0.76rem; color: #cbd5e1; margin-top: 2px;">
+        📅 Due Date: <span id="inspect-due-date">-</span>
       </div>
     </div>
 
@@ -429,7 +542,7 @@
           </div>
         </div>
 
-        <div class="form-row two-col">
+        <div class="form-row three-col" style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;">
           <div class="form-group">
             <label for="book-color" data-i18n="form_book_color">ബുക്കിന്റെ നിറം (Spine Color)</label>
             <div class="color-picker-row">
@@ -440,6 +553,19 @@
           <div class="form-group">
             <label for="book-year" data-i18n="form_book_year">പ്രസിദ്ധീകരിച്ച വർഷം (Year)</label>
             <input type="text" id="book-year" placeholder="2024">
+          </div>
+          <div class="form-group">
+            <label for="book-thickness" data-i18n="form_book_thickness">ബുക്കിന്റെ കനം (എത്ര Thin വേണം?)</label>
+            <div style="display: flex; gap: 6px; align-items: center;">
+              <select id="book-thickness" style="flex: 1;">
+                <option value="0.038" data-i18n="opt_normal">സാധാരണ (3.8 cm)</option>
+                <option value="0.020" data-i18n="opt_very_thin">വളരെ നേർത്തത് (2.0 cm)</option>
+                <option value="0.026" data-i18n="opt_thin">നേർത്തത് (2.6 cm)</option>
+                <option value="0.052" data-i18n="opt_thick">കട്ടിയുള്ളത് (5.2 cm)</option>
+                <option value="custom" data-i18n="opt_custom_cm">Custom (cm)...</option>
+              </select>
+              <input type="number" id="book-thickness-custom-cm" min="1.5" max="7.0" step="0.1" value="3.8" style="width: 72px; display: none;" title="Thickness in cm">
+            </div>
           </div>
         </div>
 
@@ -456,6 +582,7 @@
                 <option value="front" data-i18n="opt_front">മുൻവശം (Front)</option>
                 <option value="back" data-i18n="opt_back">പിൻവശം (Back)</option>
               </select>
+              <small id="book-face-hint" style="display:block; margin-top:4px; font-size:0.7rem; color:#94a3b8;"></small>
             </div>
             <div class="form-group">
               <label for="book-rack" data-i18n="lbl_rack">റാക്ക് ലെവൽ (Rack)</label>
@@ -615,6 +742,7 @@
               <option value="front" data-i18n="opt_front">മുൻവശം (Front)</option>
               <option value="back" data-i18n="opt_back">പിൻവശം (Back)</option>
             </select>
+            <small id="edit-book-face-hint" style="display:block; margin-top:4px; font-size:0.7rem; color:#94a3b8;"></small>
           </div>
           <div class="form-group">
             <label for="edit-book-rack" data-i18n="lbl_rack">റാക്ക് ലെവൽ (Rack Level) *</label>
@@ -892,11 +1020,11 @@
             <label data-i18n="room_width_label" style="font-weight: 600; color: #f1f5f9; font-size: 0.88rem;">റൂം വീതി / ഇടത്-വലത് അകലം (Width):</label>
             <span id="wall-distance-value" style="font-weight: 800; color: #38bdf8; font-size: 0.95rem; font-family: monospace;">0.80 m</span>
           </div>
-          <input type="range" id="wall-distance-slider" min="0.09" max="4.00" step="0.05" value="0.80" style="width: 100%; cursor: pointer; accent-color: #38bdf8;" />
+          <input type="range" id="wall-distance-slider" min="0.09" max="10.00" step="0.05" value="0.80" style="width: 100%; cursor: pointer; accent-color: #38bdf8;" />
           <div style="display: flex; justify-content: space-between; font-size: 0.72rem; color: #94a3b8; margin-top: 4px;">
             <span>0.09 m</span>
             <span>0.80 m ★</span>
-            <span>4.00 m</span>
+            <span>10.00 m</span>
           </div>
         </div>
 
@@ -920,20 +1048,96 @@
             <label data-i18n="room_height_label" style="font-weight: 600; color: #f1f5f9; font-size: 0.88rem;">ചുമരുകളുടെയും സീലിംഗിന്റെയും ഉയരം (Height):</label>
             <span id="wall-height-value" style="font-weight: 800; color: #34d399; font-size: 0.95rem; font-family: monospace;">2.68 m</span>
           </div>
-          <input type="range" id="wall-height-slider" min="2.40" max="5.00" step="0.05" value="2.68" style="width: 100%; cursor: pointer; accent-color: #34d399;" />
+          <input type="range" id="wall-height-slider" min="2.40" max="6.00" step="0.05" value="2.68" style="width: 100%; cursor: pointer; accent-color: #34d399;" />
           <div style="display: flex; justify-content: space-between; font-size: 0.72rem; color: #94a3b8; margin-top: 4px;">
             <span>2.40 m</span>
             <span>2.68 m ★</span>
-            <span>5.00 m</span>
+            <span>6.00 m</span>
           </div>
         </div>
 
-        <div data-i18n="room_slider_tip" style="padding: 10px; background: rgba(15, 23, 42, 0.6); border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.08); font-size: 0.78rem; color: #94a3b8; line-height: 1.5;">
+        <div data-i18n="room_slider_tip" style="padding: 10px; background: rgba(15, 23, 42, 0.6); border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.08); font-size: 0.78rem; color: #94a3b8; line-height: 1.5; margin-bottom: 16px;">
           💡 സ്ലൈഡറുകൾ മാറ്റുമ്പോൾ റൂമിന്റെ നീളവും വീതിയും ഉയരവും തത്സമയം 3D-യിൽ വികസിക്കുന്നത് കാണാം.
+        </div>
+
+        <hr style="border: none; border-top: 1px solid rgba(255,255,255,0.1); margin: 14px 0;">
+
+        <!-- Slider 4: Library / Shelf Scale (enlarges shelves without enlarging books) -->
+        <div class="form-group" style="margin-bottom: 14px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+            <label style="font-weight: 600; color: #f1f5f9; font-size: 0.88rem;">📚 ലൈബ്രറി / ഷെൽഫ് വലിപ്പം (Shelf Scale):</label>
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <label style="font-size: 0.74rem; color: #34d399; display: flex; align-items: center; gap: 4px; cursor: pointer;">
+                <input type="checkbox" id="auto-fit-shelves-cb" checked style="accent-color: #10b981;"> Auto-Fit Books
+              </label>
+              <span id="shelf-scale-value" style="font-weight: 800; color: #f59e0b; font-size: 0.95rem; font-family: monospace;">1.00x</span>
+            </div>
+          </div>
+          <input type="range" id="shelf-scale-slider" min="1.00" max="2.00" step="0.05" value="1.00" style="width: 100%; cursor: pointer; accent-color: #f59e0b;" />
+          <div style="display: flex; justify-content: space-between; font-size: 0.72rem; color: #94a3b8; margin-top: 4px;">
+            <span>1.00x (Normal)</span>
+            <span>1.50x</span>
+            <span>2.00x (2x Shelves)</span>
+          </div>
+        </div>
+
+        <!-- Slider 4b: Shelf Height Scale -->
+        <div class="form-group" style="margin-bottom: 14px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+            <label style="font-weight: 600; color: #f1f5f9; font-size: 0.88rem;">↕️ ഷെൽഫ് ഉയരം (Shelf Height Scale):</label>
+            <span id="shelf-height-value" style="font-weight: 800; color: #22d3ee; font-size: 0.95rem; font-family: monospace;">1.00x</span>
+          </div>
+          <input type="range" id="shelf-height-slider" min="0.80" max="1.80" step="0.05" value="1.00" style="width: 100%; cursor: pointer; accent-color: #22d3ee;" />
+          <div style="display: flex; justify-content: space-between; font-size: 0.72rem; color: #94a3b8; margin-top: 4px;">
+            <span>0.80x</span>
+            <span>1.00x ★</span>
+            <span>1.80x</span>
+          </div>
+        </div>
+
+        <!-- Slider 5: Books per Bay (Slot Capacity) -->
+        <div class="form-group" style="margin-bottom: 14px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+            <label style="font-weight: 600; color: #f1f5f9; font-size: 0.88rem;">📖 ഒരു അറയിലെ ബുക്കുകൾ (Books / Bay):</label>
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <label style="font-size: 0.75rem; color: #cbd5e1; display: flex; align-items: center; gap: 4px; cursor: pointer;">
+                <input type="checkbox" id="slots-per-bay-auto" checked style="accent-color: #38bdf8;"> Auto
+              </label>
+              <span id="slots-per-bay-value" style="font-weight: 800; color: #38bdf8; font-size: 0.95rem; font-family: monospace;">14 / bay</span>
+            </div>
+          </div>
+          <input type="range" id="slots-per-bay-slider" min="8" max="28" step="1" value="14" style="width: 100%; cursor: pointer; accent-color: #38bdf8;" />
+        </div>
+
+        <!-- Slider 6: Default Book Thickness -->
+        <div class="form-group" style="margin-bottom: 12px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+            <label style="font-weight: 600; color: #f1f5f9; font-size: 0.88rem;">📏 ബുക്കിന്റെ കനം (Book Thickness):</label>
+            <span id="book-thickness-value" style="font-weight: 800; color: #ec4899; font-size: 0.95rem; font-family: monospace;">1.8 cm</span>
+          </div>
+          <input type="range" id="book-thickness-slider" min="1.2" max="5.6" step="0.2" value="1.8" style="width: 100%; cursor: pointer; accent-color: #ec4899;" />
+        </div>
+
+        <!-- Slider 7: Default Book Height / Length (Neelam) -->
+        <div class="form-group" style="margin-bottom: 12px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+            <label style="font-weight: 600; color: #f1f5f9; font-size: 0.88rem;">📐 ബുക്കിന്റെ നീളം / ഉയരം (Book Height):</label>
+            <span id="book-height-value" style="font-weight: 800; color: #a78bfa; font-size: 0.95rem; font-family: monospace;">25.0 cm</span>
+          </div>
+          <input type="range" id="book-height-slider" min="14.0" max="32.0" step="0.5" value="25.0" style="width: 100%; cursor: pointer; accent-color: #a78bfa;" />
+        </div>
+
+        <!-- Slider 8: Default Book Depth -->
+        <div class="form-group" style="margin-bottom: 6px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+            <label style="font-weight: 600; color: #f1f5f9; font-size: 0.88rem;">📚 ബുക്കിന്റെ വീതി / ആഴം (Book Depth):</label>
+            <span id="book-depth-value" style="font-weight: 800; color: #34d399; font-size: 0.95rem; font-family: monospace;">18.0 cm</span>
+          </div>
+          <input type="range" id="book-depth-slider" min="11.0" max="24.0" step="0.5" value="18.0" style="width: 100%; cursor: pointer; accent-color: #34d399;" />
         </div>
       </div>
 
-      <div class="modal-footer" style="display: flex; gap: 10px;">
+      <div class="modal-footer" style="display: flex; gap: 10px; padding: 14px 20px; margin-top: 0; border-top: 1px solid var(--border-subtle);">
         <button type="button" id="reset-room-modal-btn" class="btn secondary" style="flex: 1; border-color: rgba(239, 68, 68, 0.4); color: #fca5a5;">
           <i data-lucide="rotate-ccw"></i>
           <span data-i18n="reset">റീസെറ്റ് ചെയ്യുക (Reset)</span>
@@ -992,11 +1196,32 @@
 
         <!-- Live Parsed Preview Table -->
         <div id="terminal-preview-section" style="display: none; margin-top: 16px;">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 8px;">
             <h4 style="font-size: 0.85rem; color: #f1f5f9; font-weight: 600;" data-i18n="term_preview_title">പരിശോധിച്ച വിവരങ്ങൾ (Preview)</h4>
             <span style="font-size: 0.75rem; background: rgba(56, 189, 248, 0.15); color: #38bdf8; padding: 2px 8px; border-radius: 999px; border: 1px solid rgba(56, 189, 248, 0.3);">Rack 3 ➔ 4/5 ➔ 2/1</span>
           </div>
-          <div class="manage-table-wrapper" style="max-height: 200px; overflow-y: auto;">
+
+          <!-- Bulk & Partial Thickness Customization Bar -->
+          <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px; margin-bottom: 10px; background: rgba(15, 23, 42, 0.7); border: 1px solid rgba(255,255,255,0.1); border-radius: 8px;">
+            <span style="font-size: 0.78rem; color: #f59e0b; font-weight: 700;">📏 Thin/Thick:</span>
+            <select id="terminal-bulk-thickness" style="font-size: 0.78rem; padding: 4px 8px; background: #0f172a; color: #f1f5f9; border: 1px solid rgba(255,255,255,0.18); border-radius: 6px;">
+              <option value="0.038">Normal (3.8 cm)</option>
+              <option value="0.020">Very Thin (2.0 cm)</option>
+              <option value="0.026">Thin (2.6 cm)</option>
+              <option value="0.052">Thick (5.2 cm)</option>
+              <option value="custom">Custom (cm)</option>
+            </select>
+            <input type="number" id="terminal-bulk-thickness-cm" min="1.5" max="7.0" step="0.1" value="3.8" style="width: 64px; font-size: 0.78rem; padding: 4px 6px; background: #0f172a; color: #38bdf8; border: 1px solid rgba(255,255,255,0.18); border-radius: 6px; display: none;" />
+            <select id="terminal-bulk-scope" style="font-size: 0.78rem; padding: 4px 8px; background: #0f172a; color: #f1f5f9; border: 1px solid rgba(255,255,255,0.18); border-radius: 6px;">
+              <option value="all">എല്ലാം (All Books)</option>
+              <option value="first_half">ആദ്യ പകുതി മാത്രം (First Half)</option>
+              <option value="second_half">രണ്ടാം പകുതി മാത്രം (Second Half)</option>
+              <option value="alternate">ഒന്നിടവിട്ട് (Every 2nd Book)</option>
+            </select>
+            <button type="button" id="apply-terminal-thickness-btn" class="btn secondary small-btn" style="padding: 4px 10px; font-size: 0.76rem; color: #34d399; border-color: rgba(52,211,153,0.4);">Apply</button>
+          </div>
+
+          <div class="manage-table-wrapper" style="max-height: 220px; overflow-y: auto;">
             <table class="manage-table">
               <thead>
                 <tr>
@@ -1006,6 +1231,7 @@
                   <th data-i18n="col_barcode">ബാർകോഡ്</th>
                   <th data-i18n="col_book_num">ബുക്ക് നമ്പർ</th>
                   <th data-i18n="col_target_rack">ടാർഗറ്റ് റാക്ക്</th>
+                  <th>കനം (Thin/Thick)</th>
                 </tr>
               </thead>
               <tbody id="terminal-preview-tbody"></tbody>
@@ -1274,8 +1500,173 @@
     </div>
   </div>
 
+  <!-- Koha Floating Notification Popup (Searchable & Scrollable Modal) -->
+  <div id="koha-notif-popup" class="koha-notif-popup" style="display: none;">
+    <div class="koha-notif-header">
+      <div class="koha-notif-title">
+        <i data-lucide="bell-ring"></i>
+        <span>Koha നോട്ടിഫിക്കേഷനുകൾ (Alerts)</span>
+      </div>
+      <button type="button" id="close-koha-notif-btn" class="close-btn" style="width: 28px; height: 28px;"><i data-lucide="x"></i></button>
+    </div>
+    <div class="koha-notif-search-wrap">
+      <i data-lucide="search"></i>
+      <input id="koha-notif-search" type="search" placeholder="ബുക്ക്, ബാർകോഡ്, പേര്, കാർഡ് നമ്പർ തിരയുക..." autocomplete="off" />
+    </div>
+    <div id="koha-notif-scroll-body" class="koha-notif-scroll-body">
+      <div id="koha-notif-overdue-section" style="margin-bottom: 10px;"></div>
+      <div id="koha-notif-items" style="display: flex; flex-direction: column; gap: 10px;"></div>
+    </div>
+  </div>
+
+  <!-- Koha ILS Integration & Dataset Matcher Modal -->
+  <div id="koha-modal" class="modal-backdrop" style="display: none;">
+    <div class="modal-dialog large-dialog" style="max-width: 820px;">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <div class="modal-icon" style="background: rgba(16, 185, 129, 0.2); color: #34d399;">
+            <i data-lucide="link-2"></i>
+          </div>
+          <div>
+            <h2>Koha ILS കണക്ഷൻ & ലൈവ് സിങ്ക് (Plan B)</h2>
+            <p>ഡാറ്റാസെറ്റ് മാച്ചിംഗ്, പുതിയ ബുക്ക് നോട്ടിഫിക്കേഷൻ, ഓട്ടോ ചെക്കൗട്ട് & കാർഡ് നമ്പർ ട്രാക്കിംഗ്</p>
+          </div>
+        </div>
+        <button id="close-koha-modal-btn" class="close-btn">
+          <i data-lucide="x"></i>
+        </button>
+      </div>
+
+      <div class="modal-body" style="padding: 18px 20px; max-height: 75vh; overflow-y: auto;">
+        <!-- Status Bar -->
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 14px; background: rgba(15, 23, 42, 0.75); border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; margin-bottom: 14px; flex-wrap: wrap;">
+          <div style="font-size: 0.82rem; color: #cbd5e1;">
+            Status: <strong id="koha-status-text" style="color: #38bdf8;">Checking...</strong>
+          </div>
+          <div style="display: flex; gap: 8px;">
+            <button type="button" id="koha-test-btn" class="btn secondary small-btn" style="padding: 5px 12px; font-size: 0.78rem;">🔌 Test Connection</button>
+            <button type="button" id="koha-sync-now-btn" class="btn primary small-btn" style="padding: 5px 12px; font-size: 0.78rem;">🔄 Sync Now</button>
+          </div>
+        </div>
+
+        <!-- 1. Koha Connection Settings -->
+        <div style="padding: 12px 14px; border: 1px solid rgba(255,255,255,0.1); border-radius: 10px; margin-bottom: 14px;">
+          <h4 style="font-size: 0.88rem; color: #f8fafc; margin-bottom: 10px;">1. Koha Server & Auth Settings</h4>
+          <div class="form-row two-col">
+            <div class="form-group">
+              <label for="koha-auth-mode">Connection Mode</label>
+              <select id="koha-auth-mode">
+                <option value="oauth2">Live Koha REST API (OAuth2)</option>
+                <option value="basic">Live Koha REST API (Basic Auth)</option>
+                <option value="mock">Built-in Koha Test Simulator (Demo)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="koha-url">Koha Server URL</label>
+              <input type="text" id="koha-url" placeholder="http://localhost:8080" />
+            </div>
+          </div>
+
+          <div id="koha-oauth-fields" class="form-row two-col">
+            <div class="form-group">
+              <label for="koha-client-id">OAuth2 Client ID</label>
+              <input type="text" id="koha-client-id" placeholder="koha_client_id" />
+            </div>
+            <div class="form-group">
+              <label for="koha-client-secret">OAuth2 Client Secret</label>
+              <input type="password" id="koha-client-secret" placeholder="••••••••" />
+            </div>
+          </div>
+
+          <div id="koha-basic-fields" class="form-row two-col" style="display: none;">
+            <div class="form-group">
+              <label for="koha-username">API Username</label>
+              <input type="text" id="koha-username" placeholder="koha_staff_user" />
+            </div>
+            <div class="form-group">
+              <label for="koha-password">API Password</label>
+              <input type="password" id="koha-password" placeholder="••••••••" />
+            </div>
+          </div>
+
+          <div style="display: flex; flex-wrap: wrap; gap: 16px; align-items: center; margin-top: 8px;">
+            <label style="font-size: 0.82rem; color: #e2e8f0; display: flex; align-items: center; gap: 6px; cursor: pointer;">
+              <input type="checkbox" id="koha-enabled" style="accent-color: #10b981;"> Auto-Sync Enabled
+            </label>
+            <label style="font-size: 0.82rem; color: #e2e8f0; display: flex; align-items: center; gap: 6px; cursor: pointer;">
+              <input type="checkbox" id="koha-show-card-public" checked style="accent-color: #38bdf8;"> സെർച്ചിൽ കാർഡ് നമ്പർ കാണിക്കുക
+            </label>
+            <label style="font-size: 0.82rem; color: #cbd5e1; display: flex; align-items: center; gap: 6px;">
+              Poll (sec): <input type="number" id="koha-poll-sec" min="10" max="600" value="30" style="width: 64px; padding: 3px 6px;" />
+            </label>
+            <button type="button" id="koha-save-config-btn" class="btn secondary small-btn" style="margin-left: auto; padding: 5px 12px; font-size: 0.78rem;">💾 Save Config</button>
+          </div>
+        </div>
+
+        <!-- 2. Dataset Matcher (Barcode & Author/Title ONLY -> Our Category) -->
+        <div style="padding: 12px 14px; border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 10px; margin-bottom: 14px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 8px;">
+            <h4 style="font-size: 0.88rem; color: #38bdf8;">2. Dataset ➔ Koha മാച്ചിംഗ് (Barcode & Author മാത്രം മാച്ച് ചെയ്യും)</h4>
+            <input type="file" id="koha-dataset-file" accept=".sql,.csv,.json,.txt" style="font-size: 0.75rem; color: #cbd5e1;" />
+          </div>
+          <div id="koha-staged-banner" style="padding: 8px 10px; margin-bottom: 8px; border-radius: 8px; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.35); font-size: 0.78rem; color: #a7f3d0; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+            <span id="koha-staged-info">📦 Staged Dataset: പരിശോധിക്കുന്നു...</span>
+            <button type="button" id="koha-verify-staged-btn" class="btn primary small-btn" style="padding: 4px 10px; font-size: 0.75rem;">🔍 Verify Staged with Koha</button>
+          </div>
+          <p style="font-size: 0.76rem; color: #94a3b8; margin-bottom: 8px;">
+            Koha-യുമായി <b>Barcode</b> & <b>Author / Title</b> മാത്രം compare ചെയ്യും (Category നോക്കില്ല). Koha-യിൽ verify ചെയ്ത ബുക്കുകൾ മാത്രമേ 3D ഷെൽഫിൽ വരുകയുള്ളൂ.
+          </p>
+          <textarea id="koha-dataset-input" rows="4" style="width: 100%; font-family: monospace; font-size: 0.8rem; background: #0b0f19; border: 1px solid rgba(255,255,255,0.15); border-radius: 8px; padding: 10px; color: #a5f3fc;" placeholder="SQL INSERT, CSV, or JSON..."></textarea>
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 8px; gap: 8px; flex-wrap: wrap;">
+            <span id="koha-match-result" style="font-size: 0.78rem; color: #34d399;"></span>
+            <div style="display: flex; gap: 8px;">
+              <button type="button" id="koha-stage-only-btn" class="btn secondary small-btn" style="padding: 6px 12px; font-size: 0.78rem;">📥 Stage Only</button>
+              <button type="button" id="koha-match-btn" class="btn primary small-btn" style="padding: 6px 14px; font-size: 0.8rem;">✨ Match & Verify with Koha</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 3. Pending New Books & Overdue Due-Date Queue -->
+        <div style="padding: 12px 14px; border: 1px solid rgba(245, 158, 11, 0.25); border-radius: 10px; margin-bottom: 14px;">
+          <h4 style="font-size: 0.88rem; color: #fbbf24; margin-bottom: 8px;">3. Koha-യിൽ പുതുതായി വന്ന ബുക്കുകൾ (<span id="koha-pending-count">0</span>)</h4>
+          <div id="koha-pending-list" style="display: flex; flex-direction: column; gap: 8px; font-size: 0.82rem; color: #94a3b8;">
+            പുതിയ ബുക്കുകൾ ഒന്നുമില്ല.
+          </div>
+          <h4 style="font-size: 0.88rem; color: #fca5a5; margin: 14px 0 8px;">⏰ റിന്യൂ / തിരികെ നൽകേണ്ട സമയം കഴിഞ്ഞവ (Overdue: <span id="koha-overdue-count">0</span>)</h4>
+          <div id="koha-overdue-list" style="display: flex; flex-direction: column; gap: 8px; max-height: 200px; overflow-y: auto; font-size: 0.82rem; color: #94a3b8;">
+            സമയം കഴിഞ്ഞ ബുക്കുകൾ ഇല്ല.
+          </div>
+        </div>
+
+        <!-- 4. Built-in Simulator Actions (for instant testing in Demo Mode) -->
+        <div id="koha-mock-controls" style="padding: 12px 14px; border: 1px dashed rgba(168, 85, 247, 0.35); border-radius: 10px; background: rgba(88, 28, 135, 0.12);">
+          <h4 style="font-size: 0.85rem; color: #c084fc; margin-bottom: 8px;">4. Koha Simulator (Testing Tools — Mock Mode-ൽ പരീക്ഷിക്കാം)</h4>
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px;">
+            <div style="display: flex; flex-direction: column; gap: 6px;">
+              <strong style="font-size: 0.78rem; color: #e2e8f0;">➕ Simulate New Koha Book</strong>
+              <input type="text" id="mock-add-title" placeholder="Book Title" style="font-size: 0.78rem; padding: 5px 8px;" />
+              <input type="text" id="mock-add-author" placeholder="Author Name" style="font-size: 0.78rem; padding: 5px 8px;" />
+              <input type="text" id="mock-add-barcode" placeholder="Barcode (e.g. 978817208999)" style="font-size: 0.78rem; padding: 5px 8px;" />
+              <button type="button" id="mock-add-btn" class="btn secondary small-btn" style="font-size: 0.76rem;">Add to Mock Koha</button>
+            </div>
+            <div style="display: flex; flex-direction: column; gap: 6px;">
+              <strong style="font-size: 0.78rem; color: #e2e8f0;">📤 Simulate Checkout / Return</strong>
+              <input type="text" id="mock-co-barcode" placeholder="Book Barcode (e.g. 978817208102)" style="font-size: 0.78rem; padding: 5px 8px;" />
+              <input type="text" id="mock-co-name" placeholder="Borrower Name (e.g. അമൽ രാജ്)" style="font-size: 0.78rem; padding: 5px 8px;" />
+              <input type="text" id="mock-co-card" placeholder="Card Number (e.g. LIB-2026-099)" style="font-size: 0.78rem; padding: 5px 8px;" />
+              <div style="display: flex; gap: 6px;">
+                <button type="button" id="mock-checkout-btn" class="btn secondary small-btn" style="flex: 1; font-size: 0.75rem; color: #fca5a5;">Checkout (Remove)</button>
+                <button type="button" id="mock-checkin-btn" class="btn secondary small-btn" style="flex: 1; font-size: 0.75rem; color: #34d399;">Check-in (Return)</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Main JavaScript Application -->
-  <script src="app.js?v=4.4"></script>
+  <script src="app.js?v=6.1"></script>
 </body>
 
 </html>

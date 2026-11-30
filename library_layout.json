@@ -679,6 +679,103 @@
         "hi": "अल-क़ुरआन",
         "ta": "அல்-குர்ஆன்"
       }
+    },
+    {
+      "id": "cat_794a69",
+      "name": "القرآن وعلومه",
+      "color": "#ec4899",
+      "side": "left",
+      "rows": []
+    },
+    {
+      "id": "cat_591969",
+      "name": "العقيدة",
+      "color": "#6366f1",
+      "side": "left",
+      "rows": []
+    },
+    {
+      "id": "cat_1878de",
+      "name": "النفس",
+      "color": "#38bdf8",
+      "side": "left",
+      "rows": []
+    },
+    {
+      "id": "cat_5b02cf",
+      "name": "التصوف",
+      "color": "#a855f7",
+      "side": "left",
+      "rows": []
+    },
+    {
+      "id": "cat_45f9aa",
+      "name": "السيرة والتاريخ",
+      "color": "#10b981",
+      "side": "left",
+      "rows": []
+    },
+    {
+      "id": "cat_42328b",
+      "name": "التعليم والتربية",
+      "color": "#f59e0b",
+      "side": "left",
+      "rows": []
+    },
+    {
+      "id": "cat_5a8e77",
+      "name": "منطق",
+      "color": "#ec4899",
+      "side": "left",
+      "rows": []
+    },
+    {
+      "id": "cat_dbdc91",
+      "name": "الطب",
+      "color": "#6366f1",
+      "side": "left",
+      "rows": []
+    },
+    {
+      "id": "cat_a5404f",
+      "name": "حكمة",
+      "color": "#38bdf8",
+      "side": "left",
+      "rows": []
+    },
+    {
+      "id": "cat_da88ec",
+      "name": "عربي",
+      "color": "#a855f7",
+      "side": "left",
+      "rows": []
+    },
+    {
+      "id": "cat_227f3f",
+      "name": "فلسفة",
+      "color": "#10b981",
+      "side": "left",
+      "rows": []
+    },
+    {
+      "id": "cat_55353a",
+      "name": "رحلات",
+      "color": "#f59e0b",
+      "side": "left",
+      "rows": []
+    },
+    {
+      "id": "cat_a5bcd8",
+      "name": "كتب عامة",
+      "color": "#ec4899",
+      "side": "left",
+      "rows": []
+    },
+    {
+      "id": "uncategorized",
+      "name": "Uncategorized",
+      "name_en": "Uncategorized",
+      "color": "#ef4444"
     }
   ],
   "shelves": [
